@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 )
 
 // Registry is the csm.json file listing profiles and settings.
@@ -17,17 +19,20 @@ type Registry struct {
 	WarnThreshold float64  `json:"warnThreshold"`
 	PollSeconds   int      `json:"pollSeconds"`
 	ExtraShared   []string `json:"extraShared,omitempty"`
+	// NoRotation lists profiles only opened by csm use: csm run never picks
+	// them and no other account switches to them.
+	NoRotation []string `json:"noRotation,omitempty"`
 }
 
 func Default() Registry {
 	return Registry{Version: 1, Primary: "principal", Profiles: []string{}, WarnThreshold: 95, PollSeconds: 30}
 }
 
-var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+var nameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,31}$`)
 
 func ValidName(name string) error {
 	if !nameRe.MatchString(name) {
-		return fmt.Errorf("nome inválido %q: use letras minúsculas, números e hífen (máx. 32)", name)
+		return fmt.Errorf("nome inválido %q: use letras, números e hífen (máx. 32)", name)
 	}
 	return nil
 }
@@ -86,11 +91,33 @@ func (r *Registry) Add(name string) error {
 	if err := ValidName(name); err != nil {
 		return err
 	}
-	if r.Has(name) {
-		return fmt.Errorf("perfil %q já existe", name)
+	// Case-insensitive: macOS disks would put both names in the same folder.
+	for _, p := range r.All() {
+		if strings.EqualFold(p, name) {
+			return fmt.Errorf("perfil %q já existe", p)
+		}
 	}
 	r.Profiles = append(r.Profiles, name)
 	return nil
+}
+
+// Rotates reports whether csm may pick the profile on its own.
+func (r Registry) Rotates(name string) bool { return !slices.Contains(r.NoRotation, name) }
+
+// SetRotation turns the profile's rotation flag on or off.
+func (r *Registry) SetRotation(name string, on bool) error {
+	if !r.Has(name) {
+		return fmt.Errorf("perfil %q não existe", name)
+	}
+	r.clearNoRotation(name)
+	if !on {
+		r.NoRotation = append(r.NoRotation, name)
+	}
+	return nil
+}
+
+func (r *Registry) clearNoRotation(name string) {
+	r.NoRotation = slices.DeleteFunc(r.NoRotation, func(p string) bool { return p == name })
 }
 
 func (r *Registry) Remove(name string) error {
@@ -100,6 +127,7 @@ func (r *Registry) Remove(name string) error {
 	for i, p := range r.Profiles {
 		if p == name {
 			r.Profiles = append(r.Profiles[:i], r.Profiles[i+1:]...)
+			r.clearNoRotation(name)
 			return nil
 		}
 	}

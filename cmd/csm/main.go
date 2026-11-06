@@ -26,13 +26,15 @@ var version = "dev"
 const usageText = `csm — várias assinaturas do Claude Code na mesma máquina
 
 Uso:
-  csm add <nome>              cria um perfil e abre o Claude para /login
+  csm add <nome> [--sem-rodizio]  cria um perfil e abre o Claude para /login
   csm remove <nome> [--yes]   remove um perfil (pasta e login dele)
   csm list                    lista os perfis
   csm status [--refresh]      uso de cada conta (5h / 7 dias)
   csm refresh [nome...]       atualiza o uso (roda /usage sozinho, não gasta limite)
-  csm use <nome> [args]       abre o Claude nessa conta
-  csm run [args]              abre na conta com mais limite e troca automaticamente
+  csm use <nome> [args]       abre o Claude nessa conta (com rodízio ou não)
+  csm run [args]              abre na conta do rodízio cujo limite semanal vence
+                              antes e troca automaticamente
+  csm rodizio <nome> [on|off] mostra ou muda se a conta entra no rodízio
 
   args vão para o Claude (ex.: --continue, --model opus).
   --dsp = --dangerously-skip-permissions
@@ -85,6 +87,8 @@ func run(args []string) int {
 		code, err = a.use(rest)
 	case "run":
 		code, err = a.runAuto(rest)
+	case "rodizio":
+		code, err = a.rotation(rest)
 	case "sync":
 		code, err = a.sync()
 	case "doctor":
@@ -182,12 +186,31 @@ func claudeArgs(args []string) []string {
 	return out
 }
 
-func (a *app) add(args []string) (int, error) {
-	if len(args) != 1 {
-		return 2, errors.New("uso: csm add <nome>")
+// parseAddArgs reads csm add's arguments: one name and optional --sem-rodizio.
+func parseAddArgs(args []string) (name string, rotation, ok bool) {
+	rotation = true
+	for _, x := range args {
+		switch {
+		case x == "--sem-rodizio":
+			rotation = false
+		case strings.HasPrefix(x, "-") || name != "":
+			return "", false, false
+		default:
+			name = x
+		}
 	}
-	name := args[0]
+	return name, rotation, name != ""
+}
+
+func (a *app) add(args []string) (int, error) {
+	name, rotation, ok := parseAddArgs(args)
+	if !ok {
+		return 2, errors.New("uso: csm add <nome> [--sem-rodizio]")
+	}
 	if err := a.reg.Add(name); err != nil {
+		return 1, err
+	}
+	if err := a.reg.SetRotation(name, rotation); err != nil {
 		return 1, err
 	}
 	if err := a.mgr.Create(name, a.reg.ExtraShared); err != nil {
@@ -242,8 +265,15 @@ func (a *app) remove(args []string) (int, error) {
 
 func (a *app) list() (int, error) {
 	for _, n := range a.reg.All() {
+		var tags []string
 		if a.reg.IsPrimary(n) {
-			fmt.Fprintf(a.out, "%s (principal)\n", n)
+			tags = append(tags, "principal")
+		}
+		if !a.reg.Rotates(n) {
+			tags = append(tags, "sem rodízio")
+		}
+		if len(tags) > 0 {
+			fmt.Fprintf(a.out, "%s (%s)\n", n, strings.Join(tags, ", "))
 		} else {
 			fmt.Fprintln(a.out, n)
 		}
@@ -251,10 +281,40 @@ func (a *app) list() (int, error) {
 	return 0, nil
 }
 
+// rotation shows or changes whether csm may pick an account on its own.
+func (a *app) rotation(args []string) (int, error) {
+	const help = "uso: csm rodizio <nome> [on|off]"
+	if len(args) == 0 || len(args) > 2 {
+		return 2, errors.New(help)
+	}
+	name := args[0]
+	if !a.reg.Has(name) {
+		return 1, fmt.Errorf("perfil %q não existe", name)
+	}
+	if len(args) == 2 {
+		if args[1] != "on" && args[1] != "off" {
+			return 2, errors.New(help)
+		}
+		if err := a.reg.SetRotation(name, args[1] == "on"); err != nil {
+			return 1, err
+		}
+		if err := registry.Save(a.p.Registry(), a.reg); err != nil {
+			return 1, err
+		}
+	}
+	state := "on"
+	if !a.reg.Rotates(name) {
+		state = "off"
+	}
+	fmt.Fprintf(a.out, "%s: rodízio %s\n", name, state)
+	return 0, nil
+}
+
 type statusRow struct {
-	Name     string
-	LoggedIn bool
-	Usage    usage.Usage
+	Name       string
+	LoggedIn   bool
+	NoRotation bool
+	Usage      usage.Usage
 }
 
 func (a *app) status(args []string) (int, error) {
@@ -271,9 +331,10 @@ func (a *app) status(args []string) (int, error) {
 	for _, n := range a.reg.All() {
 		prim := a.reg.IsPrimary(n)
 		rows = append(rows, statusRow{
-			Name:     n,
-			LoggedIn: a.mgr.Creds.LoggedIn(a.p.ConfigDir(n, prim), prim),
-			Usage:    usage.Read(a.p.ConfigJSON(n, prim)),
+			Name:       n,
+			LoggedIn:   a.mgr.Creds.LoggedIn(a.p.ConfigDir(n, prim), prim),
+			NoRotation: !a.reg.Rotates(n),
+			Usage:      usage.Read(a.p.ConfigJSON(n, prim)),
 		})
 	}
 	writeStatus(a.out, rows, time.Now(), a.reg.WarnThreshold)
@@ -282,17 +343,21 @@ func (a *app) status(args []string) (int, error) {
 
 func writeStatus(w io.Writer, rows []statusRow, now time.Time, threshold float64) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "PERFIL\tLOGIN\t5H\tRESET 5H\t7D\tRESET 7D\tATUALIZADO")
+	fmt.Fprintln(tw, "PERFIL\tLOGIN\tRODÍZIO\t5H\tRESET 5H\t7D\tRESET 7D\tATUALIZADO")
 	for _, r := range rows {
 		login := "não"
 		if r.LoggedIn {
 			login = "sim"
 		}
+		rotation := "sim"
+		if r.NoRotation {
+			rotation = "não"
+		}
 		if !r.Usage.Known {
-			fmt.Fprintf(tw, "%s\t%s\t?\t-\t?\t-\tsem dados\n", r.Name, login)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t?\t-\t?\t-\tsem dados\n", r.Name, login, rotation)
 			continue
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, login,
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, login, rotation,
 			pct(r.Usage.FiveHour, now, threshold), when(r.Usage.FiveHour.ResetsAt, now),
 			pct(r.Usage.SevenDay, now, threshold), when(r.Usage.SevenDay.ResetsAt, now),
 			ago(r.Usage.FetchedAt, now))
@@ -340,7 +405,7 @@ func (a *app) use(args []string) (int, error) {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return 2, errors.New("uso: csm use <nome> [--dsp] [args do claude]")
 	}
-	return a.runner().Launch(args[0], claudeArgs(args[1:]))
+	return a.runner().Use(args[0], claudeArgs(args[1:]))
 }
 
 func (a *app) runAuto(args []string) (int, error) {
