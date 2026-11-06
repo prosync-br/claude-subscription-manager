@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -167,6 +168,73 @@ func TestLaunchUnknownProfile(t *testing.T) {
 	r, _ := newTestRunner(t)
 	if _, err := r.Launch("nope", nil); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func freshJSON(pct float64) string {
+	reset := now.Add(3 * time.Hour).Format(time.RFC3339)
+	return fmt.Sprintf(`{"cachedUsageUtilization":{"fetchedAtMs":%d,"utilization":{"five_hour":{"utilization":%v,"resets_at":%q}}}}`, now.UnixMilli(), pct, reset)
+}
+
+func TestAutoRefreshesStaleBeforeChoosing(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(90)) // stale (fetched 1970)
+	var mu sync.Mutex
+	refreshed := map[string]bool{}
+	r.Refresh = func(name string) error {
+		mu.Lock()
+		refreshed[name] = true
+		mu.Unlock()
+		pct := map[string]float64{"principal": 50, "conta2": 5}[name]
+		writeFile(t, r.P.ConfigJSON(name, r.Reg.IsPrimary(name)), freshJSON(pct))
+		return nil
+	}
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if !refreshed["principal"] || !refreshed["conta2"] {
+		t.Fatalf("refreshed %v", refreshed)
+	}
+	if got := readLog(t, log); len(got) != 1 || got[0] != r.P.ProfileDir("conta2") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAutoSkipsRefreshWhenFreshOrLoggedOut(t *testing.T) {
+	r, _ := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), freshJSON(10))
+	calls := 0
+	r.Refresh = func(string) error { calls++; return nil }
+	r.LoggedIn = func(name string) bool { return name != "conta2" } // conta2 stale but logged out
+	r.Prompt = func(string) bool { return false }
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("refresh called %d times", calls)
+	}
+}
+
+func TestAutoRefreshesTargetBeforeSwitch(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), freshJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), freshJSON(20))
+	raise := filepath.Join(r.P.Home, "raise.json")
+	writeFile(t, raise, freshJSON(97))
+	t.Setenv("CSM_TEST_RAISE", raise)
+	r.Refresh = func(name string) error { // real data: conta2 is actually full
+		writeFile(t, r.P.ConfigJSON(name, r.Reg.IsPrimary(name)), freshJSON(99))
+		return nil
+	}
+	asked := false
+	r.Prompt = func(string) bool { asked = true; return true }
+	var out bytes.Buffer
+	r.Out = &out
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if asked || len(readLog(t, log)) != 1 || !strings.Contains(out.String(), "Próximo reset") {
+		t.Fatalf("asked=%v log=%q out=%q", asked, readLog(t, log), out.String())
 	}
 }
 

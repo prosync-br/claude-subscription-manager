@@ -102,6 +102,21 @@ Source: `cachedUsageUtilization` in each profile's `.claude.json`
 - Missing/unparseable key → usage "unknown"; never crash. `run` treats unknown
   as lowest priority and prints a one-line warning that auto mode is degraded.
 
+## Usage refresh (added 2026-11-06)
+
+`claude -p` does not write `cachedUsageUtilization`; only the interactive UI
+does. `internal/refresh` starts `claude` in a pseudo-terminal
+(`github.com/creack/pty`, build-time dependency only) in
+`~/.claude-profiles/.refresh`, accepts the folder-trust dialog (default is
+"No, exit", so it sends Down+Enter), waits for the ready footer
+(`shift+tab`/`shortcuts`), types `/usage`, waits until `fetchedAtMs` changes,
+then `Esc` + `/exit`. No model call, no usage spent. Timeout 45s → old data kept.
+
+- `csm refresh [names]`, `csm status --refresh`.
+- `csm run`: before choosing, refreshes logged-in profiles whose data is
+  unknown or older than 1h (in parallel); before offering a switch, refreshes
+  the target and re-evaluates.
+
 ## `csm run` flow
 
 1. Read usage for all profiles. Pick lowest effective usage (ties → primary,

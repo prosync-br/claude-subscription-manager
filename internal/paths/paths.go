@@ -23,6 +23,10 @@ func (p Paths) Registry() string               { return filepath.Join(p.Profiles
 func (p Paths) ProfileDir(name string) string  { return filepath.Join(p.ProfilesRoot(), name) }
 func (p Paths) ProfileJSON(name string) string { return filepath.Join(p.ProfileDir(name), ".claude.json") }
 
+// RefreshDir is the neutral working dir used for background /usage refreshes
+// (a dot name, so it can never collide with a profile name).
+func (p Paths) RefreshDir() string { return filepath.Join(p.ProfilesRoot(), ".refresh") }
+
 // ConfigDir is the Claude config dir of a profile (primary → ~/.claude).
 func (p Paths) ConfigDir(name string, primary bool) string {
 	if primary {

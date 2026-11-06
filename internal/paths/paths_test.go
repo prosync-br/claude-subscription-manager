@@ -15,6 +15,7 @@ func TestLayout(t *testing.T) {
 		{p.ConfigDir("x", true), "/h/.claude"},
 		{p.ConfigJSON("x", false), "/h/.claude-profiles/x/.claude.json"},
 		{p.ConfigJSON("x", true), "/h/.claude.json"},
+		{p.RefreshDir(), "/h/.claude-profiles/.refresh"},
 	}
 	for _, c := range cases {
 		if c[0] != c[1] {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"claude-subscription-manager/internal/paths"
+	"claude-subscription-manager/internal/refresh"
 	"claude-subscription-manager/internal/registry"
 	"claude-subscription-manager/internal/usage"
 )
@@ -27,6 +28,84 @@ type Runner struct {
 	Now       func() time.Time
 	Out       io.Writer
 	Poll      time.Duration // 0 → Reg.PollSeconds
+
+	// Refresh updates a profile's usage cache (nil disables refreshing).
+	Refresh func(name string) error
+	// LoggedIn filters which profiles may be refreshed (nil → all).
+	LoggedIn func(name string) bool
+	// StaleAfter is how old usage data may be before Auto refreshes it (0 → 1h).
+	StaleAfter time.Duration
+}
+
+// RefreshProfile drives Claude Code's /usage for one profile in a pseudo-terminal.
+func (r Runner) RefreshProfile(name string) error {
+	bin, err := exec.LookPath(r.ClaudeBin)
+	if err != nil {
+		return err
+	}
+	return refresh.Run(refresh.Options{
+		Bin:      bin,
+		Env:      r.env(name),
+		Dir:      r.P.RefreshDir(),
+		JSONPath: r.P.ConfigJSON(name, r.Reg.IsPrimary(name)),
+		Timeout:  45 * time.Second,
+	})
+}
+
+// RefreshAll refreshes profiles in parallel; result maps name → error (nil on success).
+func (r Runner) RefreshAll(names []string) map[string]error {
+	out := map[string]error{}
+	if r.Refresh == nil {
+		return out
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, n := range names {
+		wg.Add(1)
+		go func(n string) {
+			defer wg.Done()
+			err := r.Refresh(n)
+			mu.Lock()
+			out[n] = err
+			mu.Unlock()
+		}(n)
+	}
+	wg.Wait()
+	return out
+}
+
+func (r Runner) stale(u usage.Usage, now time.Time) bool {
+	if !u.Known {
+		return true
+	}
+	after := r.StaleAfter
+	if after <= 0 {
+		after = time.Hour
+	}
+	return now.Sub(u.FetchedAt) > after
+}
+
+func (r Runner) canRefresh(name string) bool {
+	return r.Refresh != nil && (r.LoggedIn == nil || r.LoggedIn(name))
+}
+
+func (r Runner) refreshStale() {
+	now := r.Now()
+	var names []string
+	for _, c := range r.Candidates() {
+		if r.stale(c.Usage, now) && r.canRefresh(c.Name) {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	fmt.Fprintf(r.Out, "csm: atualizando uso de %s...\n", strings.Join(names, ", "))
+	for n, err := range r.RefreshAll(names) {
+		if err != nil {
+			fmt.Fprintf(r.Out, "csm: não consegui atualizar %s (%v); usando dados antigos.\n", n, err)
+		}
+	}
 }
 
 func (r Runner) env(name string) []string {
@@ -136,6 +215,7 @@ func (r Runner) watch(name string, done <-chan struct{}) {
 // Auto opens the account with most remaining usage and, when it runs out,
 // offers to continue the same conversation on the next best account.
 func (r Runner) Auto(args []string) (int, error) {
+	r.refreshStale()
 	now := r.Now()
 	ranked := usage.Rank(r.Candidates(), now)
 	current := ranked[0].Name
@@ -154,6 +234,14 @@ func (r Runner) Auto(args []string) (int, error) {
 		}
 		cands := r.Candidates()
 		next, ok := usage.Next(cands, current, r.Reg.WarnThreshold, now)
+		if ok && r.canRefresh(next.Name) {
+			// Confirm the target really has room before offering it.
+			fmt.Fprintf(r.Out, "csm: conferindo uso de %s...\n", next.Name)
+			if err := r.Refresh(next.Name); err == nil {
+				cands = r.Candidates()
+				next, ok = usage.Next(cands, current, r.Reg.WarnThreshold, now)
+			}
+		}
 		if !ok {
 			if t, ok := usage.SoonestReset(cands, r.Reg.WarnThreshold, now); ok {
 				fmt.Fprintf(r.Out, "csm: todas as contas no limite. Próximo reset: %s\n", t.Local().Format("02/01 15:04"))

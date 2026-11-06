@@ -1,0 +1,73 @@
+package refresh
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"claude-subscription-manager/internal/usage"
+)
+
+// fakeClaude mimics the interactive flow: trust prompt, ready footer,
+// writes the usage cache on /usage and exits on /exit.
+const fakeClaude = `#!/bin/sh
+printf 'Quick safety check: do you trust this folder?\n'
+IFS= read -r a
+printf 'ready (shift+tab to cycle)\n'
+while IFS= read -r line; do
+  case "$line" in
+    *"/usage"*) printf '{"cachedUsageUtilization":{"fetchedAtMs":%s000,"utilization":{"five_hour":{"utilization":7,"resets_at":"2030-01-01T00:00:00Z"}}}}' "$(date +%s)" > "$CSM_TEST_JSON" ;;
+    *"/exit"*) exit 0 ;;
+  esac
+done
+`
+
+func script(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "fakeclaude")
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRunUpdatesCache(t *testing.T) {
+	d := t.TempDir()
+	jsonPath := filepath.Join(d, ".claude.json")
+	err := Run(Options{
+		Bin:      script(t, fakeClaude),
+		Env:      append(os.Environ(), "CSM_TEST_JSON="+jsonPath),
+		Dir:      filepath.Join(d, "work"),
+		JSONPath: jsonPath,
+		Timeout:  10 * time.Second,
+		Step:     50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := usage.Read(jsonPath)
+	if !u.Known || u.FiveHour.Pct != 7 {
+		t.Fatalf("cache not written: %+v", u)
+	}
+}
+
+func TestRunTimesOut(t *testing.T) {
+	d := t.TempDir()
+	start := time.Now()
+	err := Run(Options{
+		Bin:      script(t, "#!/bin/sh\nsleep 30\n"),
+		Env:      os.Environ(),
+		Dir:      d,
+		JSONPath: filepath.Join(d, ".claude.json"),
+		Timeout:  time.Second,
+		Step:     50 * time.Millisecond,
+	})
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("got %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("did not stop the hung process in time")
+	}
+}

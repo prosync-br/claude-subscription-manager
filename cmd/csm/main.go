@@ -29,7 +29,8 @@ Uso:
   csm add <nome>              cria um perfil e abre o Claude para /login
   csm remove <nome> [--yes]   remove um perfil (pasta e login dele)
   csm list                    lista os perfis
-  csm status                  uso de cada conta (5h / 7 dias)
+  csm status [--refresh]      uso de cada conta (5h / 7 dias)
+  csm refresh [nome...]       atualiza o uso (roda /usage sozinho, não gasta limite)
   csm use <nome> [-- args]    abre o Claude nessa conta
   csm run [-- args]           abre na conta com mais limite e troca automaticamente
   csm sync                    recria links e copia mcpServers do principal
@@ -74,7 +75,9 @@ func run(args []string) int {
 	case "list", "ls":
 		code, err = a.list()
 	case "status":
-		code, err = a.status()
+		code, err = a.status(rest)
+	case "refresh":
+		code, err = a.refresh(rest)
 	case "use":
 		code, err = a.use(rest)
 	case "run":
@@ -110,9 +113,53 @@ func (a *app) ask(q string, defYes bool) bool {
 	return s == "s" || s == "sim" || s == "y" || s == "yes"
 }
 
+func (a *app) loggedIn(name string) bool {
+	prim := a.reg.IsPrimary(name)
+	return a.mgr.Creds.LoggedIn(a.p.ConfigDir(name, prim), prim)
+}
+
 func (a *app) runner() runner.Runner {
-	return runner.Runner{P: a.p, Reg: a.reg, ClaudeBin: "claude", Notify: notify.Desktop,
-		Prompt: func(q string) bool { return a.ask(q, true) }, Now: time.Now, Out: a.errw}
+	rn := runner.Runner{P: a.p, Reg: a.reg, ClaudeBin: "claude", Notify: notify.Desktop,
+		Prompt: func(q string) bool { return a.ask(q, true) }, Now: time.Now, Out: a.errw,
+		LoggedIn: a.loggedIn}
+	rn.Refresh = rn.RefreshProfile
+	return rn
+}
+
+// refresh updates usage for the named profiles (all logged-in ones if empty).
+func (a *app) refresh(names []string) (int, error) {
+	if len(names) == 0 {
+		names = a.reg.All()
+	}
+	var todo []string
+	for _, n := range names {
+		switch {
+		case !a.reg.Has(n):
+			return 1, fmt.Errorf("perfil %q não existe", n)
+		case !a.loggedIn(n):
+			fmt.Fprintf(a.out, "%s: sem login, pulando (rode csm use %s e faça /login)\n", n, n)
+		default:
+			todo = append(todo, n)
+		}
+	}
+	if len(todo) == 0 {
+		return 0, nil
+	}
+	fmt.Fprintf(a.out, "Atualizando uso de %s (uns 15s, não gasta limite)...\n", strings.Join(todo, ", "))
+	failed := 0
+	results := a.runner().RefreshAll(todo)
+	for _, n := range todo {
+		if err := results[n]; err != nil {
+			failed++
+			fmt.Fprintf(a.out, "%s: falhou (%v)\n", n, err)
+		} else {
+			fmt.Fprintf(a.out, "%s: ok\n", n)
+		}
+	}
+	if failed > 0 {
+		return 1, nil
+	}
+	return 0, nil
 }
 
 // splitArgs separates csm args from Claude args after "--".
@@ -200,7 +247,16 @@ type statusRow struct {
 	Usage    usage.Usage
 }
 
-func (a *app) status() (int, error) {
+func (a *app) status(args []string) (int, error) {
+	for _, x := range args {
+		if x != "--refresh" && x != "-r" {
+			return 2, errors.New("uso: csm status [--refresh]")
+		}
+		if _, err := a.refresh(nil); err != nil {
+			return 1, err
+		}
+		fmt.Fprintln(a.out)
+	}
 	var rows []statusRow
 	for _, n := range a.reg.All() {
 		prim := a.reg.IsPrimary(n)

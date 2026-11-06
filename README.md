@@ -18,6 +18,8 @@ curl -fsSL https://raw.githubusercontent.com/OWNER/claude-subscription-manager/m
 ```sh
 csm add conta2        # cria o perfil e abre o Claude para /login
 csm status            # uso 5h / 7 dias de cada conta
+csm status --refresh  # atualiza o uso antes de mostrar
+csm refresh           # atualiza o uso de todas as contas (não gasta limite)
 csm run               # abre na conta com mais limite; troca ao acabar
 csm use conta2        # abre direto numa conta
 csm remove conta2     # remove o perfil e o login dele
@@ -37,8 +39,12 @@ Argumentos para o Claude vão depois de `--`: `csm run -- --model opus`.
   `~/.claude-profiles/csm.json`.
 - Separado por conta: login, `.claude.json` (MCP servers copiados na criação),
   caches.
-- Uso lido do cache interno do Claude Code (`cachedUsageUtilization`). Se o
-  formato mudar, o `csm` avisa e continua funcionando no modo manual.
+- Uso lido do cache interno do Claude Code (`cachedUsageUtilization`). Para
+  manter atualizado, o `csm` abre o Claude num terminal virtual, roda `/usage`
+  e sai (~15s, sem enviar mensagem ao modelo). O `csm run` faz isso sozinho
+  para contas sem dados ou com dados de mais de 1h, e confere a conta de
+  destino antes de oferecer a troca. Se a tela do Claude mudar, o refresh
+  falha com aviso e o `csm` usa os dados antigos.
 
 ## Segurança
 
