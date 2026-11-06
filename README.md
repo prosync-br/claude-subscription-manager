@@ -2,8 +2,8 @@
 
 Use várias assinaturas do Claude Code na mesma máquina. Cada conta fica logada
 no seu próprio perfil; configurações (CLAUDE.md, rules, plugins, hooks, skills…)
-e sessões são compartilhadas. Quando uma conta chega no limite, o `csm` avisa e,
-ao sair, continua a mesma conversa em outra conta do rodízio.
+e sessões são compartilhadas. Quando uma conta bate o limite, o `csm` fecha o
+Claude e continua a mesma conversa sozinho em outra conta do rodízio.
 
 macOS e Linux.
 
@@ -21,7 +21,7 @@ csm add adm --sem-rodizio  # conta que só abre com csm use
 csm status            # uso 5h / 7 dias de cada conta
 csm status --refresh  # atualiza o uso antes de mostrar
 csm refresh           # atualiza o uso de todas as contas (não gasta limite)
-csm run               # abre na conta do rodízio que vence antes; troca ao acabar
+csm run               # abre na conta do rodízio que vence antes; troca sozinho no limite
 csm use conta2        # abre direto numa conta, com rodízio ou não
 csm rodizio adm off   # tira a conta do rodízio (on devolve; sem valor mostra)
 csm remove conta2     # remove o perfil e o login dele
@@ -53,9 +53,28 @@ ao trocar; uma conversa aberta não muda de conta sozinha.
 Sem nenhuma conta disponível, o `csm` mostra qual volta primeiro e quando. Nesse
 caso o `csm run` não abre o Claude; `csm use <nome>` abre mesmo assim.
 
-`csm use` também oferece a troca ao bater o limite. A exceção são comandos sem
-conversa, que rodam direto: `-p`, `--help`, `--version` e argumentos que começam
-sem traço, como `csm use conta2 mcp list`.
+### Troca automática
+
+Quando o Claude para por limite, o `csm` percebe na hora, fecha o Claude, reabre a
+mesma conversa na próxima conta e envia `continue`. O Claude já tinha parado,
+então nenhum trabalho é cortado. Isso vale para `csm run` e `csm use`.
+
+- **Confiança da pasta:** ao trocar, a conta destino herda a confiança que você já
+  deu à pasta atual, para o Claude não parar nesse diálogo.
+- **Saindo de conta com rodízio desligado:** o `csm` não troca sozinho, porque o
+  contexto dela iria para outra conta. Ele avisa, e ao dar `/exit` pergunta `[S/n]`.
+- **Sem conta disponível:** o Claude fica aberto e uma notificação mostra qual
+  conta volta primeiro. Ao tentar de novo, o `csm` confere as contas outra vez.
+- **Conta que já bateu o limite nesta execução:** só volta depois de 10 minutos e
+  se o refresh confirmar que há limite.
+
+A detecção usa o hook `StopFailure` do Claude Code, passado por `--settings` só
+para a sessão aberta pelo `csm`, sem alterar seu `settings.json`. Se você passar
+seu próprio `--settings`, a troca automática fica desligada e vale a pergunta ao
+sair com a conta em 95%.
+
+Comandos sem conversa rodam direto, sem troca: `-p`, `--help`, `--version` e
+argumentos que começam sem traço, como `csm use conta2 mcp list`.
 
 ### Vários terminais
 

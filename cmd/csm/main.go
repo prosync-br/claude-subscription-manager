@@ -33,7 +33,7 @@ Uso:
   csm refresh [nome...]       atualiza o uso (roda /usage sozinho, não gasta limite)
   csm use <nome> [args]       abre o Claude nessa conta (com rodízio ou não)
   csm run [args]              abre na conta do rodízio cujo limite semanal vence
-                              antes e troca automaticamente
+                              antes e, ao bater o limite, continua sozinho na próxima
   csm rodizio <nome> [on|off] mostra ou muda se a conta entra no rodízio
 
   args vão para o Claude (ex.: --continue, --model opus).

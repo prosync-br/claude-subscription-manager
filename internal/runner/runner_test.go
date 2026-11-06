@@ -19,15 +19,24 @@ import (
 )
 
 const fakeClaude = `#!/bin/sh
-echo "${CLAUDE_CONFIG_DIR:-primary} $*" >> "$CSM_TEST_LOG"
-prev=""
+out=""; settings=""; sid=""; prev=""
 for a in "$@"; do
-  if [ "$prev" = "--session-id" ] || [ "$prev" = "--resume" ]; then mkdir -p "$CSM_TEST_PROJ"; echo x >> "$CSM_TEST_PROJ/$a.jsonl"; fi
+  if [ "$prev" = "--settings" ]; then settings="$a"; prev=""; continue; fi
+  if [ "$a" = "--settings" ]; then prev="$a"; continue; fi
+  out="$out $a"
+  if [ "$prev" = "--session-id" ] || [ "$prev" = "--resume" ]; then sid="$a"; mkdir -p "$CSM_TEST_PROJ"; echo x >> "$CSM_TEST_PROJ/$a.jsonl"; fi
   prev="$a"
 done
+echo "${CLAUDE_CONFIG_DIR:-primary}$out" >> "$CSM_TEST_LOG"
 if [ -n "$CSM_TEST_OTHER" ]; then sleep 0.05; echo x >> "$CSM_TEST_PROJ/$CSM_TEST_OTHER.jsonl"; fi
 if [ -n "$CSM_TEST_SLEEP" ]; then sleep "$CSM_TEST_SLEEP"; fi
 if [ -z "$CLAUDE_CONFIG_DIR" ] && [ -n "$CSM_TEST_RAISE" ]; then cp "$CSM_TEST_RAISE" "$CSM_TEST_PRIMARY_JSON"; fi
+if [ -n "$settings" ] && { [ "$CSM_TEST_LIMIT_ON" = all ] || [ "$CSM_TEST_LIMIT_ON" = "${CLAUDE_CONFIG_DIR:-primary}" ]; }; then
+  marker=$(printf '%s' "$settings" | sed -n "s/.*'\(.*\)'.*/\1/p")
+  printf '{"session_id":"%s","error":"rate_limit"}' "${CSM_TEST_HOOK_SID:-$sid}" > "$marker"
+  trap 'kill $! 2>/dev/null; exit 143' TERM
+  sleep "${CSM_TEST_STAY:-5}" & wait $!
+fi
 exit 3
 `
 
@@ -66,6 +75,9 @@ func newTestRunner(t *testing.T) (Runner, string) {
 	t.Setenv("CSM_TEST_SLEEP", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "/must/be/removed")
 	t.Setenv("CSM_TEST_OTHER", "")
+	t.Setenv("CSM_TEST_LIMIT_ON", "")
+	t.Setenv("CSM_TEST_STAY", "")
+	t.Setenv("CSM_TEST_HOOK_SID", "")
 	t.Setenv("CSM_TEST_PROJ", filepath.Join(p.PrimaryDir(), "projects", "-work-proj"))
 	r := Runner{
 		Cwd: "/work/proj",
@@ -75,6 +87,8 @@ func newTestRunner(t *testing.T) (Runner, string) {
 		Now:    func() time.Time { return now },
 		Out:    io.Discard,
 		Poll:   20 * time.Millisecond,
+
+		LimitPoll: 10 * time.Millisecond,
 	}
 	return r, log
 }
@@ -540,5 +554,246 @@ func TestUseUnknownProfile(t *testing.T) {
 	r, _ := newTestRunner(t)
 	if _, err := r.Use("nope", nil); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func noPrompt(t *testing.T) func(string) bool {
+	return func(q string) bool { t.Errorf("unexpected prompt %q", q); return false }
+}
+
+func TestLimitSwitchesWithoutAskingAndContinues(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10)) // cache still looks fine
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	r.Prompt = noPrompt(t)
+	code, err := r.Auto([]string{"--model", "opus"})
+	if err != nil || code != 3 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	got := readLog(t, log)
+	m := regexp.MustCompile(`^primary --session-id ([0-9a-f-]{36}) --model opus$`).FindStringSubmatch(got[0])
+	if m == nil || len(got) != 2 {
+		t.Fatalf("got %q", got)
+	}
+	if want := r.P.ProfileDir("conta2") + " --resume " + m[1] + " continue --model opus"; got[1] != want {
+		t.Fatalf("got %q want %q", got[1], want)
+	}
+}
+
+func TestLimitFollowsSessionReportedByHook(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	other := "22222222-2222-4222-8222-222222222222" // e.g. after /clear
+	proj := os.Getenv("CSM_TEST_PROJ")
+	if err := os.MkdirAll(proj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(proj, other+".jsonl"), "x")
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	t.Setenv("CSM_TEST_HOOK_SID", other)
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readLog(t, log)
+	if want := r.P.ProfileDir("conta2") + " --resume " + other + " continue"; len(got) != 2 || got[1] != want {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestLimitOnAccountWithoutRotationAsksAfterExit(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	addProfile(t, &r, "adm", false, usageJSON(10))
+	t.Setenv("CSM_TEST_LIMIT_ON", r.P.ProfileDir("adm"))
+	t.Setenv("CSM_TEST_STAY", "0.3") // user exits; csm must not close it
+	var notes []string
+	var mu sync.Mutex
+	r.Notify = func(_, m string) { mu.Lock(); notes = append(notes, m); mu.Unlock() }
+	var asked string
+	r.Prompt = func(q string) bool { asked = q; return true }
+	code, err := r.Use("adm", nil)
+	if err != nil || code != 3 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if !strings.Contains(asked, "adm") || !strings.Contains(asked, "principal") {
+		t.Fatalf("asked %q", asked)
+	}
+	if !strings.Contains(strings.Join(notes, " "), "/exit") {
+		t.Fatalf("notes %q", notes)
+	}
+	got := readLog(t, log)
+	if len(got) != 2 || !strings.HasPrefix(got[1], "primary --resume ") || !strings.HasSuffix(got[1], " continue") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestLimitDeclinedOnAccountWithoutRotationStops(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	addProfile(t, &r, "adm", false, usageJSON(10))
+	t.Setenv("CSM_TEST_LIMIT_ON", r.P.ProfileDir("adm"))
+	t.Setenv("CSM_TEST_STAY", "0.1")
+	r.Prompt = func(string) bool { return false }
+	if _, err := r.Use("adm", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 1 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestLimitWithNoAccountKeepsClaudeOpenAndNotifies(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(99))
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	t.Setenv("CSM_TEST_STAY", "0.3")
+	var notes []string
+	var mu sync.Mutex
+	r.Notify = func(_, m string) { mu.Lock(); notes = append(notes, m); mu.Unlock() }
+	r.Prompt = noPrompt(t)
+	code, err := r.Auto(nil)
+	if err != nil || code != 3 { // 143 would mean csm closed it
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if got := readLog(t, log); len(got) != 1 {
+		t.Fatalf("got %q", got)
+	}
+	if !strings.Contains(strings.Join(notes, " "), "conta2") {
+		t.Fatalf("notes %q", notes)
+	}
+}
+
+func TestLimitDoesNotBounceBetweenAccountsThatHitIt(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10)) // caches stay stale, no refresh
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	t.Setenv("CSM_TEST_LIMIT_ON", "all")
+	t.Setenv("CSM_TEST_STAY", "0.3")
+	r.Prompt = noPrompt(t)
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 2 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestLimitConfirmsTargetBeforeClosing(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), freshJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), freshJSON(20))
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	t.Setenv("CSM_TEST_STAY", "0.3")
+	r.Refresh = func(name string) error { // real data: conta2 is actually full
+		writeFile(t, r.P.ConfigJSON(name, r.Reg.IsPrimary(name)), freshJSON(99))
+		return nil
+	}
+	r.Prompt = noPrompt(t)
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 1 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+
+func TestUserSettingsFlagTurnsAutoSwitchOff(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	var out bytes.Buffer
+	r.Out = &out
+	if _, err := r.Auto([]string{"--settings", "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 1 {
+		t.Fatalf("got %q", got)
+	}
+	if !strings.Contains(out.String(), "--settings") {
+		t.Fatalf("out %q", out.String())
+	}
+}
+
+func TestPickNextReturnsToAccountThatHitLimitOnlyAfterWaitAndRefresh(t *testing.T) {
+	r, _ := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), freshJSON(90))
+	writeFile(t, r.P.ProfileJSON("conta2"), freshJSON(10))
+	old := map[string]time.Time{"principal": now.Add(-11 * time.Minute)}
+	recent := map[string]time.Time{"principal": now.Add(-time.Minute)}
+
+	if _, _, ok := r.pickNext("principal", "conta2", old, io.Discard); ok {
+		t.Fatal("no refresh: principal must stay out")
+	}
+	r.Refresh = func(name string) error { // refresh sees room (the week reset, or a limit it can't show)
+		writeFile(t, r.P.ConfigJSON(name, r.Reg.IsPrimary(name)), freshJSON(0))
+		return nil
+	}
+	if _, _, ok := r.pickNext("principal", "conta2", recent, io.Discard); ok {
+		t.Fatal("just hit the limit: principal must stay out even if refresh sees room")
+	}
+	if _, n, ok := r.pickNext("principal", "conta2", old, io.Discard); !ok || n.Name != "principal" {
+		t.Fatalf("got %v %v", n.Name, ok)
+	}
+}
+
+func TestLimitDoesNotBounceWhenRefreshKeepsShowingRoom(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), freshJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), freshJSON(20))
+	t.Setenv("CSM_TEST_LIMIT_ON", "all")
+	t.Setenv("CSM_TEST_STAY", "0.3")
+	r.Refresh = func(string) error { return nil } // e.g. a per-model limit the cache doesn't show
+	r.Prompt = noPrompt(t)
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 2 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestHookSettingsShape(t *testing.T) {
+	got, err := hookSettings("/tmp/it's/m.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"StopFailure"`, `"matcher":"rate_limit"`, `"type":"command"`, `/tmp/it'\\''s/m.json`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+}
+
+func TestLimitMarkerIsCleanedUp(t *testing.T) {
+	r, _ := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if ents, _ := os.ReadDir(r.P.LimitDir()); len(ents) != 0 {
+		t.Fatalf("left %v", ents)
+	}
+}
+
+func TestSwitchCarriesFolderTrustToNextAccount(t *testing.T) {
+	r, _ := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), `{"projects":{"/work/proj":{"hasTrustDialogAccepted":true}},`+usageJSON(10)[1:])
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(r.P.ProfileJSON("conta2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "hasTrustDialogAccepted") || !strings.Contains(string(b), "cachedUsageUtilization") {
+		t.Fatalf("got %s", b)
 	}
 }
