@@ -10,14 +10,17 @@ import (
 	"claude-subscription-manager/internal/usage"
 )
 
-func TestSplitArgs(t *testing.T) {
-	b, a := splitArgs([]string{"conta2", "--", "--model", "opus"})
-	if !reflect.DeepEqual(b, []string{"conta2"}) || !reflect.DeepEqual(a, []string{"--model", "opus"}) {
-		t.Fatalf("got %v %v", b, a)
+func TestClaudeArgs(t *testing.T) {
+	cases := []struct{ in, want []string }{
+		{nil, nil},
+		{[]string{"--dsp"}, []string{"--dangerously-skip-permissions"}},
+		{[]string{"--dsp", "--continue"}, []string{"--dangerously-skip-permissions", "--continue"}},
+		{[]string{"--model", "opus", "--", "--dsp"}, []string{"--model", "opus", "--dangerously-skip-permissions"}},
 	}
-	b, a = splitArgs([]string{"conta2"})
-	if !reflect.DeepEqual(b, []string{"conta2"}) || a != nil {
-		t.Fatalf("got %v %v", b, a)
+	for _, c := range cases {
+		if got := claudeArgs(c.in); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("claudeArgs(%q) = %q want %q", c.in, got, c.want)
+		}
 	}
 }
 

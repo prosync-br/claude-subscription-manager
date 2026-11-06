@@ -31,8 +31,11 @@ Uso:
   csm list                    lista os perfis
   csm status [--refresh]      uso de cada conta (5h / 7 dias)
   csm refresh [nome...]       atualiza o uso (roda /usage sozinho, não gasta limite)
-  csm use <nome> [-- args]    abre o Claude nessa conta
-  csm run [-- args]           abre na conta com mais limite e troca automaticamente
+  csm use <nome> [args]       abre o Claude nessa conta
+  csm run [args]              abre na conta com mais limite e troca automaticamente
+
+  args vão para o Claude (ex.: --continue, --model opus).
+  --dsp = --dangerously-skip-permissions
   csm sync                    recria links e copia mcpServers do principal
   csm doctor                  verifica a instalação
   csm version
@@ -162,14 +165,21 @@ func (a *app) refresh(names []string) (int, error) {
 	return 0, nil
 }
 
-// splitArgs separates csm args from Claude args after "--".
-func splitArgs(args []string) (before, after []string) {
-	for i, x := range args {
-		if x == "--" {
-			return args[:i], args[i+1:]
+// claudeArgs turns csm run/use arguments into Claude Code arguments:
+// "--dsp" is short for --dangerously-skip-permissions, a bare "--" is
+// dropped, and everything else passes through unchanged.
+func claudeArgs(args []string) []string {
+	var out []string
+	for _, a := range args {
+		switch a {
+		case "--":
+		case "--dsp":
+			out = append(out, "--dangerously-skip-permissions")
+		default:
+			out = append(out, a)
 		}
 	}
-	return args, nil
+	return out
 }
 
 func (a *app) add(args []string) (int, error) {
@@ -327,19 +337,14 @@ func ago(t, now time.Time) string {
 }
 
 func (a *app) use(args []string) (int, error) {
-	before, after := splitArgs(args)
-	if len(before) != 1 {
-		return 2, errors.New("uso: csm use <nome> [-- args do claude]")
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return 2, errors.New("uso: csm use <nome> [--dsp] [args do claude]")
 	}
-	return a.runner().Launch(before[0], after)
+	return a.runner().Launch(args[0], claudeArgs(args[1:]))
 }
 
 func (a *app) runAuto(args []string) (int, error) {
-	before, after := splitArgs(args)
-	if len(before) != 0 {
-		return 2, errors.New("uso: csm run [-- args do claude]")
-	}
-	return a.runner().Auto(after)
+	return a.runner().Auto(claudeArgs(args))
 }
 
 func (a *app) sync() (int, error) {

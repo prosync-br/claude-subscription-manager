@@ -27,7 +27,8 @@ csm sync              # recria links e copia MCP servers do principal
 csm doctor            # diagnóstico
 ```
 
-Argumentos para o Claude vão depois de `--`: `csm run -- --model opus`.
+Argumentos extras vão direto para o Claude: `csm run --continue --model opus`.
+`--dsp` é atalho para `--dangerously-skip-permissions`: `csm run --dsp`.
 
 ### Vários terminais
 
