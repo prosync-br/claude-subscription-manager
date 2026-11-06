@@ -44,7 +44,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 
 func TestAddRejects(t *testing.T) {
 	r := Default()
-	for _, bad := range []string{"", "Conta", "a b", "../x", "-x", "principal", strings.Repeat("a", 33)} {
+	for _, bad := range []string{"", "a b", "../x", "-x", "principal", strings.Repeat("a", 33)} {
 		if err := r.Add(bad); err == nil {
 			t.Errorf("Add(%q) should fail", bad)
 		}
@@ -75,5 +75,86 @@ func TestRemove(t *testing.T) {
 	}
 	if got := r.All(); len(got) != 2 || got[0] != "principal" || got[1] != "b" {
 		t.Fatalf("All() = %v", got)
+	}
+}
+
+func TestAddAcceptsUppercaseAndRejectsCaseDuplicate(t *testing.T) {
+	r := Default()
+	if err := r.Add("claudeADM"); err != nil {
+		t.Fatal(err)
+	}
+	// macOS disks ignore case, so both names would share one folder.
+	for _, dup := range []string{"claudeadm", "CLAUDEADM", "Principal"} {
+		if err := r.Add(dup); err == nil {
+			t.Errorf("Add(%q) should fail", dup)
+		}
+	}
+}
+
+func TestRotationDefaultsOnForOldFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "csm.json")
+	old := `{"version":1,"primary":"principal","profiles":["conta2"],"warnThreshold":95,"pollSeconds":30}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Rotates("principal") || !r.Rotates("conta2") {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+func TestSetRotationPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "csm.json")
+	r := Default()
+	_ = r.Add("adm")
+	if err := r.SetRotation("adm", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetRotation("adm", false); err != nil { // idempotent
+		t.Fatal(err)
+	}
+	if err := Save(path, r); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Rotates("adm") || !got.Rotates("principal") || len(got.NoRotation) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	if err := got.SetRotation("adm", true); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Rotates("adm") || len(got.NoRotation) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestSetRotationWorksOnPrimaryAndRejectsUnknown(t *testing.T) {
+	r := Default()
+	if err := r.SetRotation("principal", false); err != nil {
+		t.Fatal(err)
+	}
+	if r.Rotates("principal") {
+		t.Fatal("primary should be off")
+	}
+	if err := r.SetRotation("zzz", false); err == nil {
+		t.Fatal("unknown profile must fail")
+	}
+}
+
+func TestRemoveClearsRotationFlag(t *testing.T) {
+	r := Default()
+	_ = r.Add("adm")
+	_ = r.SetRotation("adm", false)
+	if err := r.Remove("adm"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.NoRotation) != 0 {
+		t.Fatalf("got %v", r.NoRotation)
 	}
 }

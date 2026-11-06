@@ -94,15 +94,32 @@ type Candidate struct {
 	Usage Usage
 }
 
-// Rank sorts known usage ascending, unknown last; ties keep input order.
+// weeklyDeadline is when the account's current weekly tokens expire; false
+// when no date is known or the week already reset (nothing about to expire).
+func (u Usage) weeklyDeadline(now time.Time) (time.Time, bool) {
+	t := u.SevenDay.ResetsAt
+	return t, !t.IsZero() && t.After(now)
+}
+
+// Rank orders accounts so tokens about to expire get spent first: soonest
+// weekly reset, then lower usage. Accounts with no weekly deadline come after
+// those with one, unknown usage last; ties keep input order.
 func Rank(c []Candidate, now time.Time) []Candidate {
 	out := append([]Candidate(nil), c...)
 	sort.SliceStable(out, func(i, j int) bool {
-		ki, kj := out[i].Usage.Known, out[j].Usage.Known
-		if ki != kj {
-			return ki
+		a, b := out[i].Usage, out[j].Usage
+		if a.Known != b.Known {
+			return a.Known
 		}
-		return out[i].Usage.Effective(now) < out[j].Usage.Effective(now)
+		da, oka := a.weeklyDeadline(now)
+		db, okb := b.weeklyDeadline(now)
+		if oka != okb {
+			return oka
+		}
+		if oka && !da.Equal(db) {
+			return da.Before(db)
+		}
+		return a.Effective(now) < b.Effective(now)
 	})
 	return out
 }
@@ -120,8 +137,9 @@ func Next(c []Candidate, current string, threshold float64, now time.Time) (Cand
 	return Candidate{}, false
 }
 
-// SoonestReset is when the first blocked account becomes usable again.
-func SoonestReset(c []Candidate, threshold float64, now time.Time) (time.Time, bool) {
+// SoonestReset is which blocked account becomes usable first, and when.
+func SoonestReset(c []Candidate, threshold float64, now time.Time) (string, time.Time, bool) {
+	var name string
 	var best time.Time
 	for _, cand := range c {
 		if !cand.Usage.Known {
@@ -137,8 +155,8 @@ func SoonestReset(c []Candidate, threshold float64, now time.Time) (time.Time, b
 			continue
 		}
 		if best.IsZero() || free.Before(best) {
-			best = free
+			name, best = cand.Name, free
 		}
 	}
-	return best, !best.IsZero()
+	return name, best, !best.IsZero()
 }

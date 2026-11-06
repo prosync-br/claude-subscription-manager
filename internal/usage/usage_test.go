@@ -79,8 +79,71 @@ func TestRankAndNext(t *testing.T) {
 func TestSoonestReset(t *testing.T) {
 	now := mustTime("2026-11-06T12:00:00Z")
 	c := []Candidate{mk("a", 99, "2026-11-06T15:00:00Z"), mk("b", 100, "2026-11-06T14:00:00Z"), {Name: "x"}}
-	got, ok := SoonestReset(c, 95, now)
-	if !ok || !got.Equal(mustTime("2026-11-06T14:00:00Z")) {
-		t.Fatalf("got %v %v", got, ok)
+	name, got, ok := SoonestReset(c, 95, now)
+	if !ok || name != "b" || !got.Equal(mustTime("2026-11-06T14:00:00Z")) {
+		t.Fatalf("got %v %v %v", name, got, ok)
+	}
+}
+
+func weekly(name string, pct float64, reset string) Candidate {
+	w := Window{Pct: pct}
+	if reset != "" {
+		w.ResetsAt = mustTime(reset)
+	}
+	return Candidate{Name: name, Usage: Usage{Known: true, SevenDay: w}}
+}
+
+func rankNames(c []Candidate, now time.Time) []string {
+	var out []string
+	for _, x := range Rank(c, now) {
+		out = append(out, x.Name)
+	}
+	return out
+}
+
+func TestRankPrefersSoonestWeeklyResetEvenWithMoreUsage(t *testing.T) {
+	now := mustTime("2026-11-06T12:00:00Z")
+	c := []Candidate{
+		weekly("longe", 5, "2026-11-12T12:00:00Z"),
+		weekly("perto", 60, "2026-11-07T12:00:00Z"),
+	}
+	if got, want := rankNames(c, now), []string{"perto", "longe"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestRankBreaksWeeklyTieByLowerUsage(t *testing.T) {
+	now := mustTime("2026-11-06T12:00:00Z")
+	c := []Candidate{
+		weekly("alta", 60, "2026-11-07T12:00:00Z"),
+		weekly("baixa", 10, "2026-11-07T12:00:00Z"),
+	}
+	if got, want := rankNames(c, now), []string{"baixa", "alta"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestRankPutsAccountsWithoutWeeklyDeadlineLast(t *testing.T) {
+	now := mustTime("2026-11-06T12:00:00Z")
+	c := []Candidate{
+		weekly("resetada", 0, "2026-11-05T12:00:00Z"),
+		weekly("semdata", 0, ""),
+		{Name: "desconhecida"},
+		weekly("vence", 70, "2026-11-10T12:00:00Z"),
+	}
+	want := []string{"vence", "resetada", "semdata", "desconhecida"}
+	if got := rankNames(c, now); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestNextSkipsSoonestWhenAtLimit(t *testing.T) {
+	now := mustTime("2026-11-06T12:00:00Z")
+	blocked := weekly("perto", 10, "2026-11-07T12:00:00Z")
+	blocked.Usage.FiveHour = Window{Pct: 99, ResetsAt: mustTime("2026-11-06T15:00:00Z")}
+	c := []Candidate{blocked, weekly("longe", 50, "2026-11-12T12:00:00Z")}
+	n, ok := Next(c, "", 95, now)
+	if !ok || n.Name != "longe" {
+		t.Fatalf("got %v %v", n.Name, ok)
 	}
 }

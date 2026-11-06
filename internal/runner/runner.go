@@ -3,12 +3,14 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -96,7 +98,7 @@ func (r Runner) canRefresh(name string) bool {
 func (r Runner) refreshStale() {
 	now := r.Now()
 	var names []string
-	for _, c := range r.Candidates() {
+	for _, c := range r.pool("") {
 		if r.stale(c.Usage, now) && r.canRefresh(c.Name) {
 			names = append(names, c.Name)
 		}
@@ -133,6 +135,19 @@ func (r Runner) Candidates() []usage.Candidate {
 	var c []usage.Candidate
 	for _, n := range r.Reg.All() {
 		c = append(c, usage.Candidate{Name: n, Usage: r.usageOf(n)})
+	}
+	return c
+}
+
+// pool is the accounts csm may pick on its own: those with rotation on, plus
+// first (the account this run started on), which stays eligible even with
+// rotation off. Pass "" before a run has an account.
+func (r Runner) pool(first string) []usage.Candidate {
+	var c []usage.Candidate
+	for _, cand := range r.Candidates() {
+		if r.Reg.Rotates(cand.Name) || cand.Name == first {
+			c = append(c, cand)
+		}
 	}
 	return c
 }
@@ -216,27 +231,92 @@ func (r Runner) watch(name string, done <-chan struct{}) {
 	}
 }
 
-// Auto opens the account with most remaining usage and, when it runs out,
-// offers to continue the same conversation on the next best account.
-func (r Runner) Auto(args []string) (int, error) {
+func (r Runner) projectDir() (string, error) {
 	cwd := r.Cwd
 	if cwd == "" {
 		var err error
 		if cwd, err = os.Getwd(); err != nil {
-			return 1, err
+			return "", err
 		}
 	}
-	projDir := session.ProjectDir(filepath.Join(r.P.PrimaryDir(), "projects"), cwd)
+	return session.ProjectDir(filepath.Join(r.P.PrimaryDir(), "projects"), cwd), nil
+}
+
+// reportNoAccount tells which account in the pool comes back first.
+func (r Runner) reportNoAccount(pool []usage.Candidate, now time.Time) {
+	if name, t, ok := usage.SoonestReset(pool, r.Reg.WarnThreshold, now); ok {
+		fmt.Fprintf(r.Out, "csm: todas as contas no limite. Próximo reset: %s em %s\n", name, t.Local().Format("02/01 15:04"))
+	} else {
+		fmt.Fprintln(r.Out, "csm: nenhuma outra conta disponível.")
+	}
+}
+
+// Auto opens the rotating account whose weekly tokens expire first and, when
+// it runs out, offers to continue the same conversation on the next one.
+func (r Runner) Auto(args []string) (int, error) {
+	projDir, err := r.projectDir()
+	if err != nil {
+		return 1, err
+	}
 	plan := session.PlanFirst(args, projDir)
-	id, launchArgs := plan.ID, plan.Args
 
 	r.refreshStale()
 	now := r.Now()
-	ranked := usage.Rank(r.Candidates(), now)
-	current := ranked[0].Name
-	if !ranked[0].Usage.Known {
-		fmt.Fprintf(r.Out, "csm: uso das contas desconhecido; abrindo %s sem troca automática confiável.\n", current)
+	pool := r.pool("")
+	if len(pool) == 0 {
+		return 1, errors.New("nenhuma conta com rodízio ligado; use csm use <nome> ou csm rodizio <nome> on")
 	}
+	first, ok := usage.Next(pool, "", r.Reg.WarnThreshold, now)
+	if !ok {
+		i := slices.IndexFunc(pool, func(c usage.Candidate) bool { return !c.Usage.Known })
+		if i < 0 {
+			r.reportNoAccount(pool, now)
+			return 1, nil
+		}
+		first = pool[i]
+		fmt.Fprintf(r.Out, "csm: uso das contas desconhecido; abrindo %s sem troca automática confiável.\n", first.Name)
+	}
+	return r.drive(first.Name, plan, projDir)
+}
+
+// Use opens the named account, whatever its rotation flag, and offers the
+// same switch as Auto when it runs out. One-shot commands run as they are:
+// they have no conversation to carry over.
+func (r Runner) Use(name string, args []string) (int, error) {
+	if !r.Reg.Has(name) {
+		return 1, fmt.Errorf("perfil %q não existe", name)
+	}
+	if oneShot(args) {
+		return r.Launch(name, args)
+	}
+	projDir, err := r.projectDir()
+	if err != nil {
+		return 1, err
+	}
+	return r.drive(name, session.PlanFirst(args, projDir), projDir)
+}
+
+// oneShot reports args that don't open a conversation: print mode, help,
+// version, or a leading positional (subcommand or prompt), which
+// --session-id placed before it would break.
+func oneShot(args []string) bool {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return true
+	}
+	return slices.ContainsFunc(args, func(a string) bool {
+		switch a {
+		case "-p", "--print", "-h", "--help", "-v", "--version":
+			return true
+		}
+		return false
+	})
+}
+
+// drive runs the conversation on first and keeps it going across accounts.
+// Only the pool for first is offered: rotating accounts and first itself.
+func (r Runner) drive(first string, plan session.Plan, projDir string) (int, error) {
+	id, launchArgs := plan.ID, plan.Args
+	current := first
 	for {
 		started := time.Now()
 		code, err := r.Launch(current, launchArgs)
@@ -250,27 +330,23 @@ func (r Runner) Auto(args []string) (int, error) {
 				id = changed[0]
 			}
 		}
-		now = r.Now()
+		now := r.Now()
 		cur := r.usageOf(current).Effective(now)
 		if cur < r.Reg.WarnThreshold {
 			return code, nil
 		}
-		cands := r.Candidates()
+		cands := r.pool(first)
 		next, ok := usage.Next(cands, current, r.Reg.WarnThreshold, now)
 		if ok && r.canRefresh(next.Name) {
 			// Confirm the target really has room before offering it.
 			fmt.Fprintf(r.Out, "csm: conferindo uso de %s...\n", next.Name)
 			if err := r.Refresh(next.Name); err == nil {
-				cands = r.Candidates()
+				cands = r.pool(first)
 				next, ok = usage.Next(cands, current, r.Reg.WarnThreshold, now)
 			}
 		}
 		if !ok {
-			if t, ok := usage.SoonestReset(cands, r.Reg.WarnThreshold, now); ok {
-				fmt.Fprintf(r.Out, "csm: todas as contas no limite. Próximo reset: %s\n", t.Local().Format("02/01 15:04"))
-			} else {
-				fmt.Fprintln(r.Out, "csm: nenhuma outra conta disponível.")
-			}
+			r.reportNoAccount(cands, now)
 			return code, nil
 		}
 		q := fmt.Sprintf("Conta %s em %.0f%%. Trocar para %s (%.0f%%) e continuar a conversa? [S/n] ",

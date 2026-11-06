@@ -69,7 +69,7 @@ func newTestRunner(t *testing.T) (Runner, string) {
 	t.Setenv("CSM_TEST_PROJ", filepath.Join(p.PrimaryDir(), "projects", "-work-proj"))
 	r := Runner{
 		Cwd: "/work/proj",
-		P: p, Reg: reg, ClaudeBin: bin,
+		P:   p, Reg: reg, ClaudeBin: bin,
 		Notify: func(string, string) {},
 		Prompt: func(string) bool { return true },
 		Now:    func() time.Time { return now },
@@ -300,3 +300,245 @@ func TestAutoRefreshesTargetBeforeSwitch(t *testing.T) {
 	}
 }
 
+// addProfile registers a profile with usage data and no rotation when off.
+func addProfile(t *testing.T, r *Runner, name string, rotates bool, json string) {
+	t.Helper()
+	if err := r.Reg.Add(name); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(r.P.ProfileDir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Reg.SetRotation(name, rotates); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, r.P.ProfileJSON(name), json)
+}
+
+// weeklyJSON is usage with its own weekly reset, for ordering tests.
+func weeklyJSON(pct float64, reset time.Duration) string {
+	return fmt.Sprintf(`{"cachedUsageUtilization":{"fetchedAtMs":1,"utilization":{"seven_day":{"utilization":%v,"resets_at":%q}}}}`,
+		pct, now.Add(reset).Format(time.RFC3339))
+}
+
+// raisePrimary makes the fake Claude push the primary to pct when it runs there.
+func raisePrimary(t *testing.T, r Runner, pct float64) {
+	t.Helper()
+	raise := filepath.Join(r.P.Home, "raise.json")
+	writeFile(t, raise, usageJSON(pct))
+	t.Setenv("CSM_TEST_RAISE", raise)
+}
+
+func TestAutoNeverOpensAccountWithoutRotation(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(50))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(60))
+	addProfile(t, &r, "adm", false, usageJSON(0))
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 1 || !strings.HasPrefix(got[0], "primary ") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAutoNeverSwitchesToAccountWithoutRotation(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	addProfile(t, &r, "adm", false, usageJSON(0))
+	raisePrimary(t, r, 97)
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readLog(t, log)
+	if len(got) != 2 || !strings.HasPrefix(got[1], r.P.ProfileDir("conta2")+" ") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAutoDoesNotRefreshAccountWithoutRotation(t *testing.T) {
+	r, _ := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), freshJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), freshJSON(20))
+	addProfile(t, &r, "adm", false, usageJSON(0)) // stale
+	var refreshed []string
+	r.Refresh = func(n string) error { refreshed = append(refreshed, n); return nil }
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(refreshed) != 0 {
+		t.Fatalf("refreshed %v", refreshed)
+	}
+}
+
+func TestAutoStartsOnSoonestWeeklyReset(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), weeklyJSON(5, 120*time.Hour))
+	writeFile(t, r.P.ProfileJSON("conta2"), weeklyJSON(60, 24*time.Hour))
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 1 || !strings.HasPrefix(got[0], r.P.ProfileDir("conta2")+" ") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAutoSwitchFollowsSoonestWeeklyReset(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), weeklyJSON(10, time.Hour))
+	writeFile(t, r.P.ProfileJSON("conta2"), weeklyJSON(5, 120*time.Hour))
+	addProfile(t, &r, "conta3", true, weeklyJSON(70, 24*time.Hour))
+	raisePrimary(t, r, 97)
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readLog(t, log)
+	if len(got) != 2 || !strings.HasPrefix(got[1], r.P.ProfileDir("conta3")+" ") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAutoAllAtLimitDoesNotLaunch(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(99))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(98))
+	var out bytes.Buffer
+	r.Out = &out
+	code, err := r.Auto(nil)
+	if err != nil || code != 1 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("claude was launched: %q", readLog(t, log))
+	}
+	if !strings.Contains(out.String(), "Próximo reset") {
+		t.Fatalf("out %q", out.String())
+	}
+}
+
+func TestAutoResetMessageNamesEligibleAccountOnly(t *testing.T) {
+	r, _ := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), weeklyJSON(99, 48*time.Hour))
+	writeFile(t, r.P.ProfileJSON("conta2"), weeklyJSON(98, 24*time.Hour))
+	addProfile(t, &r, "adm", false, weeklyJSON(99, time.Hour)) // resets first, not eligible
+	var out bytes.Buffer
+	r.Out = &out
+	if code, err := r.Auto(nil); err != nil || code != 1 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	want := "conta2 em " + now.Add(24*time.Hour).Local().Format("02/01 15:04")
+	if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "adm") {
+		t.Fatalf("out %q want %q", out.String(), want)
+	}
+}
+
+func TestAutoPrefersUnknownOverAccountAtLimit(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(99)) // conta2 has no data
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 1 || !strings.HasPrefix(got[0], r.P.ProfileDir("conta2")+" ") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAutoEmptyPoolIsAnError(t *testing.T) {
+	r, _ := newTestRunner(t)
+	for _, n := range []string{"principal", "conta2"} {
+		if err := r.Reg.SetRotation(n, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, err := r.Auto(nil)
+	if err == nil || code != 1 || !strings.Contains(err.Error(), "csm rodizio") {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+}
+
+func TestUseOpensAccountWithoutRotationAndSwitchesToRotating(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	addProfile(t, &r, "adm", false, usageJSON(97))
+	addProfile(t, &r, "outra", false, usageJSON(0))
+	if _, err := r.Use("adm", []string{"--model", "opus"}); err != nil {
+		t.Fatal(err)
+	}
+	got := readLog(t, log)
+	if len(got) != 2 || !strings.HasPrefix(got[0], r.P.ProfileDir("adm")+" --session-id ") {
+		t.Fatalf("got %q", got)
+	}
+	if !strings.HasPrefix(got[1], "primary --resume ") || !strings.HasSuffix(got[1], " --model opus") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestUseCanReturnToFirstAccountButNotOtherWithoutRotation(t *testing.T) {
+	r, log := newTestRunner(t)
+	if err := r.Reg.Remove("conta2"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	addProfile(t, &r, "adm", false, usageJSON(97))
+	addProfile(t, &r, "outra", false, usageJSON(0)) // lowest usage, never eligible
+	raisePrimary(t, r, 97)
+	r.Prompt = func(q string) bool {
+		if strings.HasPrefix(q, "Conta adm") { // adm resets while the primary runs
+			writeFile(t, r.P.ProfileJSON("adm"), usageJSON(10))
+		}
+		return true
+	}
+	if _, err := r.Use("adm", nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readLog(t, log)
+	if len(got) != 3 ||
+		!strings.HasPrefix(got[0], r.P.ProfileDir("adm")+" ") ||
+		!strings.HasPrefix(got[1], "primary ") ||
+		!strings.HasPrefix(got[2], r.P.ProfileDir("adm")+" ") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestUseAllAtLimitNamesSoonestEligible(t *testing.T) {
+	r, _ := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), weeklyJSON(99, 48*time.Hour))
+	writeFile(t, r.P.ProfileJSON("conta2"), weeklyJSON(98, 24*time.Hour))
+	addProfile(t, &r, "adm", false, weeklyJSON(97, 12*time.Hour))
+	addProfile(t, &r, "outra", false, weeklyJSON(99, time.Hour))
+	var out bytes.Buffer
+	r.Out = &out
+	if _, err := r.Use("adm", nil); err != nil {
+		t.Fatal(err)
+	}
+	want := "adm em " + now.Add(12*time.Hour).Local().Format("02/01 15:04")
+	if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "outra") {
+		t.Fatalf("out %q want %q", out.String(), want)
+	}
+}
+
+func TestUsePassesThroughNonInteractiveArgs(t *testing.T) {
+	for _, args := range [][]string{{"--version"}, {"-v"}, {"--help"}, {"-h"}, {"-p", "oi"}, {"--model", "opus", "--print", "oi"}, {"mcp", "list"}} {
+		r, log := newTestRunner(t)
+		writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(99))
+		writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+		asked := false
+		r.Prompt = func(string) bool { asked = true; return true }
+		if _, err := r.Use("conta2", args); err != nil {
+			t.Fatal(err)
+		}
+		want := r.P.ProfileDir("conta2") + " " + strings.Join(args, " ")
+		if got := readLog(t, log); len(got) != 1 || got[0] != want || asked {
+			t.Fatalf("args %q: got %q asked=%v", args, got, asked)
+		}
+	}
+}
+
+func TestUseUnknownProfile(t *testing.T) {
+	r, _ := newTestRunner(t)
+	if _, err := r.Use("nope", nil); err == nil {
+		t.Fatal("expected error")
+	}
+}

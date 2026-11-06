@@ -3,7 +3,7 @@
 Use várias assinaturas do Claude Code na mesma máquina. Cada conta fica logada
 no seu próprio perfil; configurações (CLAUDE.md, rules, plugins, hooks, skills…)
 e sessões são compartilhadas. Quando uma conta chega no limite, o `csm` avisa e,
-ao sair, continua a mesma conversa na conta com mais limite.
+ao sair, continua a mesma conversa em outra conta do rodízio.
 
 macOS e Linux.
 
@@ -17,11 +17,13 @@ curl -fsSL https://raw.githubusercontent.com/OWNER/claude-subscription-manager/m
 
 ```sh
 csm add conta2        # cria o perfil e abre o Claude para /login
+csm add adm --sem-rodizio  # conta que só abre com csm use
 csm status            # uso 5h / 7 dias de cada conta
 csm status --refresh  # atualiza o uso antes de mostrar
 csm refresh           # atualiza o uso de todas as contas (não gasta limite)
-csm run               # abre na conta com mais limite; troca ao acabar
-csm use conta2        # abre direto numa conta
+csm run               # abre na conta do rodízio que vence antes; troca ao acabar
+csm use conta2        # abre direto numa conta, com rodízio ou não
+csm rodizio adm off   # tira a conta do rodízio (on devolve; sem valor mostra)
 csm remove conta2     # remove o perfil e o login dele
 csm sync              # recria links e copia MCP servers do principal
 csm doctor            # diagnóstico
@@ -29,6 +31,31 @@ csm doctor            # diagnóstico
 
 Argumentos extras vão direto para o Claude: `csm run --continue --model opus`.
 `--dsp` é atalho para `--dangerously-skip-permissions`: `csm run --dsp`.
+
+### Rodízio
+
+Toda conta entra no rodízio, a não ser que você desligue.
+
+- **Rodízio ligado:** o `csm run` pode abrir a conta, e outra conta pode trocar
+  para ela ao bater o limite.
+- **Rodízio desligado:** a conta só abre com `csm use <nome>`. Serve, por exemplo,
+  para uma conta da empresa que não pode ser usada em outros projetos.
+- **Primeira conta:** a conta em que a execução começou continua disponível até
+  o fim dela, mesmo com rodízio desligado. `csm use adm` pode trocar para as
+  contas com rodízio e voltar para `adm` depois do reset, mas nunca vai para
+  outra conta com rodízio desligado.
+
+Para não perder tokens, o `csm` escolhe a conta cujo limite semanal reseta
+primeiro, entre as que estão abaixo do limite. Em empate, vale a de menor uso.
+Contas sem data de reset semanal ficam por último. A escolha acontece ao abrir e
+ao trocar; uma conversa aberta não muda de conta sozinha.
+
+Sem nenhuma conta disponível, o `csm` mostra qual volta primeiro e quando. Nesse
+caso o `csm run` não abre o Claude; `csm use <nome>` abre mesmo assim.
+
+`csm use` também oferece a troca ao bater o limite. A exceção são comandos sem
+conversa, que rodam direto: `-p`, `--help`, `--version` e argumentos que começam
+sem traço, como `csm use conta2 mcp list`.
 
 ### Vários terminais
 
