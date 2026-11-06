@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,12 @@ import (
 
 const fakeClaude = `#!/bin/sh
 echo "${CLAUDE_CONFIG_DIR:-primary} $*" >> "$CSM_TEST_LOG"
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--session-id" ] || [ "$prev" = "--resume" ]; then mkdir -p "$CSM_TEST_PROJ"; echo x >> "$CSM_TEST_PROJ/$a.jsonl"; fi
+  prev="$a"
+done
+if [ -n "$CSM_TEST_OTHER" ]; then sleep 0.05; echo x >> "$CSM_TEST_PROJ/$CSM_TEST_OTHER.jsonl"; fi
 if [ -n "$CSM_TEST_SLEEP" ]; then sleep "$CSM_TEST_SLEEP"; fi
 if [ -z "$CLAUDE_CONFIG_DIR" ] && [ -n "$CSM_TEST_RAISE" ]; then cp "$CSM_TEST_RAISE" "$CSM_TEST_PRIMARY_JSON"; fi
 exit 3
@@ -58,7 +65,10 @@ func newTestRunner(t *testing.T) (Runner, string) {
 	t.Setenv("CSM_TEST_RAISE", "")
 	t.Setenv("CSM_TEST_SLEEP", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "/must/be/removed")
+	t.Setenv("CSM_TEST_OTHER", "")
+	t.Setenv("CSM_TEST_PROJ", filepath.Join(p.PrimaryDir(), "projects", "-work-proj"))
 	r := Runner{
+		Cwd: "/work/proj",
 		P: p, Reg: reg, ClaudeBin: bin,
 		Notify: func(string, string) {},
 		Prompt: func(string) bool { return true },
@@ -92,16 +102,68 @@ func TestAutoSwitchesAndContinues(t *testing.T) {
 	var asked string
 	r.Prompt = func(q string) bool { asked = q; return true }
 
-	code, err := r.Auto([]string{"--model", "opus"})
+	// Another terminal keeps writing a different session in the same folder.
+	t.Setenv("CSM_TEST_OTHER", "99999999-9999-4999-8999-999999999999")
+
+	code, err := r.Auto([]string{"--model", "opus", "--dangerously-skip-permissions"})
 	if err != nil || code != 3 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
-	want := []string{"primary --model opus", r.P.ProfileDir("conta2") + " --continue --model opus"}
-	if got := readLog(t, log); !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %q", got)
+	got := readLog(t, log)
+	m := regexp.MustCompile(`^primary --session-id ([0-9a-f-]{36}) --model opus --dangerously-skip-permissions$`).FindStringSubmatch(got[0])
+	if m == nil {
+		t.Fatalf("first launch %q", got[0])
+	}
+	want := r.P.ProfileDir("conta2") + " --resume " + m[1] + " --model opus --dangerously-skip-permissions"
+	if len(got) != 2 || got[1] != want {
+		t.Fatalf("got %q want second %q", got, want)
 	}
 	if !strings.Contains(asked, "conta2") {
 		t.Fatalf("prompt %q", asked)
+	}
+}
+
+func TestAutoContinueLocksSessionAtStart(t *testing.T) {
+	r, log := newTestRunner(t)
+	proj := os.Getenv("CSM_TEST_PROJ")
+	if err := os.MkdirAll(proj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mine := "11111111-1111-4111-8111-111111111111"
+	writeFile(t, filepath.Join(proj, mine+".jsonl"), "x")
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	raise := filepath.Join(r.P.Home, "raise.json")
+	writeFile(t, raise, usageJSON(97))
+	t.Setenv("CSM_TEST_RAISE", raise)
+	t.Setenv("CSM_TEST_OTHER", "99999999-9999-4999-8999-999999999999") // becomes newest during the run
+
+	if _, err := r.Auto([]string{"--continue"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"primary --resume " + mine, r.P.ProfileDir("conta2") + " --resume " + mine}
+	if got := readLog(t, log); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAutoPickerWhenSessionUnknown(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	raise := filepath.Join(r.P.Home, "raise.json")
+	writeFile(t, raise, usageJSON(97))
+	t.Setenv("CSM_TEST_RAISE", raise)
+	var out bytes.Buffer
+	r.Out = &out
+	if _, err := r.Auto([]string{"--resume"}); err != nil { // picker: csm cannot know the choice
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 2 || got[1] != r.P.ProfileDir("conta2")+" --resume" {
+		t.Fatalf("got %q", got)
+	}
+	if !strings.Contains(out.String(), "escolha na lista") {
+		t.Fatalf("out %q", out.String())
 	}
 }
 
@@ -112,7 +174,7 @@ func TestAutoStartsOnLowest(t *testing.T) {
 	if _, err := r.Auto(nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := readLog(t, log); len(got) != 1 || got[0] != r.P.ProfileDir("conta2") {
+	if got := readLog(t, log); len(got) != 1 || !strings.HasPrefix(got[0], r.P.ProfileDir("conta2")+" --session-id ") {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -195,7 +257,7 @@ func TestAutoRefreshesStaleBeforeChoosing(t *testing.T) {
 	if !refreshed["principal"] || !refreshed["conta2"] {
 		t.Fatalf("refreshed %v", refreshed)
 	}
-	if got := readLog(t, log); len(got) != 1 || got[0] != r.P.ProfileDir("conta2") {
+	if got := readLog(t, log); len(got) != 1 || !strings.HasPrefix(got[0], r.P.ProfileDir("conta2")+" --session-id ") {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -238,16 +300,3 @@ func TestAutoRefreshesTargetBeforeSwitch(t *testing.T) {
 	}
 }
 
-func TestContinueArgs(t *testing.T) {
-	cases := []struct{ in, want []string }{
-		{nil, []string{"--continue"}},
-		{[]string{"--model", "opus"}, []string{"--continue", "--model", "opus"}},
-		{[]string{"-c", "--resume", "abc", "--model", "x"}, []string{"--continue", "--model", "x"}},
-		{[]string{"--resume=abc", "-r"}, []string{"--continue"}},
-	}
-	for _, c := range cases {
-		if got := ContinueArgs(c.in); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("ContinueArgs(%q) = %q want %q", c.in, got, c.want)
-		}
-	}
-}

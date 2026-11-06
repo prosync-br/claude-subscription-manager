@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,6 +17,7 @@ import (
 	"claude-subscription-manager/internal/paths"
 	"claude-subscription-manager/internal/refresh"
 	"claude-subscription-manager/internal/registry"
+	"claude-subscription-manager/internal/session"
 	"claude-subscription-manager/internal/usage"
 )
 
@@ -35,6 +37,8 @@ type Runner struct {
 	LoggedIn func(name string) bool
 	// StaleAfter is how old usage data may be before Auto refreshes it (0 → 1h).
 	StaleAfter time.Duration
+	// Cwd is the working dir Claude runs in ("" → current dir).
+	Cwd string
 }
 
 // RefreshProfile drives Claude Code's /usage for one profile in a pseudo-terminal.
@@ -215,6 +219,17 @@ func (r Runner) watch(name string, done <-chan struct{}) {
 // Auto opens the account with most remaining usage and, when it runs out,
 // offers to continue the same conversation on the next best account.
 func (r Runner) Auto(args []string) (int, error) {
+	cwd := r.Cwd
+	if cwd == "" {
+		var err error
+		if cwd, err = os.Getwd(); err != nil {
+			return 1, err
+		}
+	}
+	projDir := session.ProjectDir(filepath.Join(r.P.PrimaryDir(), "projects"), cwd)
+	plan := session.PlanFirst(args, projDir)
+	id, launchArgs := plan.ID, plan.Args
+
 	r.refreshStale()
 	now := r.Now()
 	ranked := usage.Rank(r.Candidates(), now)
@@ -223,9 +238,17 @@ func (r Runner) Auto(args []string) (int, error) {
 		fmt.Fprintf(r.Out, "csm: uso das contas desconhecido; abrindo %s sem troca automática confiável.\n", current)
 	}
 	for {
-		code, err := r.Launch(current, args)
+		started := time.Now()
+		code, err := r.Launch(current, launchArgs)
 		if err != nil {
 			return code, err
+		}
+		if id == "" {
+			// Picker or named resume: the session is the one this run touched,
+			// but only if exactly one changed (other terminals may be active).
+			if changed := session.ChangedSince(projDir, started); len(changed) == 1 {
+				id = changed[0]
+			}
 		}
 		now = r.Now()
 		cur := r.usageOf(current).Effective(now)
@@ -256,25 +279,9 @@ func (r Runner) Auto(args []string) (int, error) {
 			return code, nil
 		}
 		current = next.Name
-		args = ContinueArgs(args)
-	}
-}
-
-// ContinueArgs drops resume/continue flags and prepends --continue.
-func ContinueArgs(args []string) []string {
-	out := []string{"--continue"}
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "-c" || a == "--continue":
-		case a == "-r" || a == "--resume":
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				i++
-			}
-		case strings.HasPrefix(a, "--resume="):
-		default:
-			out = append(out, a)
+		if id == "" {
+			fmt.Fprintln(r.Out, "csm: não deu para saber qual conversa era a deste terminal; escolha na lista.")
 		}
+		launchArgs = session.NextArgs(projDir, id, plan.Rest)
 	}
-	return out
 }

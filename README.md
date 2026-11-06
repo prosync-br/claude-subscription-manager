@@ -29,6 +29,18 @@ csm doctor            # diagnóstico
 
 Argumentos para o Claude vão depois de `--`: `csm run -- --model opus`.
 
+### Vários terminais
+
+Cada `csm run` segue a sua própria conversa pelo ID da sessão, então a troca de
+conta retoma a conversa daquele terminal, mesmo com vários terminais na mesma
+pasta:
+
+- conversa nova → `csm` abre com `--session-id <id>` e retoma por esse id;
+- `--continue` → fixa a conversa mais recente no momento em que abre;
+- `--resume <id>` → segue esse id;
+- `--resume` (lista) → se não der para saber qual foi escolhida, a nova conta
+  abre a lista para você escolher.
+
 ## Como funciona
 
 - Conta principal: seu `~/.claude` atual, nunca alterado.
