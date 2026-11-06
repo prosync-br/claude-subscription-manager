@@ -1,7 +1,344 @@
 package main
 
-import "fmt"
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"claude-subscription-manager/internal/claudejson"
+	"claude-subscription-manager/internal/credentials"
+	"claude-subscription-manager/internal/notify"
+	"claude-subscription-manager/internal/paths"
+	"claude-subscription-manager/internal/profile"
+	"claude-subscription-manager/internal/registry"
+	"claude-subscription-manager/internal/runner"
+	"claude-subscription-manager/internal/usage"
+)
 
 var version = "dev"
 
-func main() { fmt.Println("csm", version) }
+const usageText = `csm — várias assinaturas do Claude Code na mesma máquina
+
+Uso:
+  csm add <nome>              cria um perfil e abre o Claude para /login
+  csm remove <nome> [--yes]   remove um perfil (pasta e login dele)
+  csm list                    lista os perfis
+  csm status                  uso de cada conta (5h / 7 dias)
+  csm use <nome> [-- args]    abre o Claude nessa conta
+  csm run [-- args]           abre na conta com mais limite e troca automaticamente
+  csm sync                    recria links e copia mcpServers do principal
+  csm doctor                  verifica a instalação
+  csm version
+`
+
+type app struct {
+	p    paths.Paths
+	reg  registry.Registry
+	mgr  profile.Manager
+	in   *bufio.Reader
+	out  io.Writer
+	errw io.Writer
+}
+
+func main() { os.Exit(run(os.Args[1:])) }
+
+func run(args []string) int {
+	p, err := paths.FromEnv()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "csm:", err)
+		return 1
+	}
+	reg, err := registry.Load(p.Registry())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "csm:", err)
+		return 1
+	}
+	a := &app{p: p, reg: reg, mgr: profile.Manager{P: p, Creds: credentials.ForOS()},
+		in: bufio.NewReader(os.Stdin), out: os.Stdout, errw: os.Stderr}
+	if len(args) == 0 {
+		fmt.Fprint(a.out, usageText)
+		return 0
+	}
+	var code int
+	switch cmd, rest := args[0], args[1:]; cmd {
+	case "add":
+		code, err = a.add(rest)
+	case "remove", "rm":
+		code, err = a.remove(rest)
+	case "list", "ls":
+		code, err = a.list()
+	case "status":
+		code, err = a.status()
+	case "use":
+		code, err = a.use(rest)
+	case "run":
+		code, err = a.runAuto(rest)
+	case "sync":
+		code, err = a.sync()
+	case "doctor":
+		code, err = a.doctor()
+	case "version", "--version", "-v":
+		fmt.Fprintln(a.out, version)
+	case "help", "--help", "-h":
+		fmt.Fprint(a.out, usageText)
+	default:
+		fmt.Fprintf(a.errw, "csm: comando desconhecido %q\n\n%s", cmd, usageText)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintln(a.errw, "csm:", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	return code
+}
+
+func (a *app) ask(q string, defYes bool) bool {
+	fmt.Fprint(a.out, q)
+	line, _ := a.in.ReadString('\n')
+	s := strings.ToLower(strings.TrimSpace(line))
+	if s == "" {
+		return defYes
+	}
+	return s == "s" || s == "sim" || s == "y" || s == "yes"
+}
+
+func (a *app) runner() runner.Runner {
+	return runner.Runner{P: a.p, Reg: a.reg, ClaudeBin: "claude", Notify: notify.Desktop,
+		Prompt: func(q string) bool { return a.ask(q, true) }, Now: time.Now, Out: a.errw}
+}
+
+// splitArgs separates csm args from Claude args after "--".
+func splitArgs(args []string) (before, after []string) {
+	for i, x := range args {
+		if x == "--" {
+			return args[:i], args[i+1:]
+		}
+	}
+	return args, nil
+}
+
+func (a *app) add(args []string) (int, error) {
+	if len(args) != 1 {
+		return 2, errors.New("uso: csm add <nome>")
+	}
+	name := args[0]
+	if err := a.reg.Add(name); err != nil {
+		return 1, err
+	}
+	if err := a.mgr.Create(name, a.reg.ExtraShared); err != nil {
+		return 1, err
+	}
+	if err := registry.Save(a.p.Registry(), a.reg); err != nil {
+		return 1, err
+	}
+	fmt.Fprintf(a.out, "Perfil %q criado em %s\n", name, a.p.ProfileDir(name))
+	if !a.ask("Abrir o Claude agora para fazer /login? [S/n] ", true) {
+		fmt.Fprintf(a.out, "Depois rode: csm use %s  (e faça /login)\n", name)
+		return 0, nil
+	}
+	fmt.Fprintln(a.out, "Dentro do Claude: digite /login, entre com a conta e depois /exit.")
+	return a.runner().Launch(name, nil)
+}
+
+func (a *app) remove(args []string) (int, error) {
+	yes := false
+	var names []string
+	for _, x := range args {
+		if x == "--yes" || x == "-y" {
+			yes = true
+		} else {
+			names = append(names, x)
+		}
+	}
+	if len(names) != 1 {
+		return 2, errors.New("uso: csm remove <nome> [--yes]")
+	}
+	name := names[0]
+	if a.reg.IsPrimary(name) {
+		return 1, fmt.Errorf("o perfil principal %q não pode ser removido", name)
+	}
+	if !a.reg.Has(name) {
+		return 1, fmt.Errorf("perfil %q não existe", name)
+	}
+	if !yes && !a.ask(fmt.Sprintf("Remover o perfil %q e o login dele? Configs e sessões compartilhadas NÃO são apagadas. [s/N] ", name), false) {
+		fmt.Fprintln(a.out, "Cancelado.")
+		return 0, nil
+	}
+	if err := a.mgr.Delete(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 1, err
+	}
+	_ = a.reg.Remove(name)
+	if err := registry.Save(a.p.Registry(), a.reg); err != nil {
+		return 1, err
+	}
+	fmt.Fprintf(a.out, "Perfil %q removido.\n", name)
+	return 0, nil
+}
+
+func (a *app) list() (int, error) {
+	for _, n := range a.reg.All() {
+		if a.reg.IsPrimary(n) {
+			fmt.Fprintf(a.out, "%s (principal)\n", n)
+		} else {
+			fmt.Fprintln(a.out, n)
+		}
+	}
+	return 0, nil
+}
+
+type statusRow struct {
+	Name     string
+	LoggedIn bool
+	Usage    usage.Usage
+}
+
+func (a *app) status() (int, error) {
+	var rows []statusRow
+	for _, n := range a.reg.All() {
+		prim := a.reg.IsPrimary(n)
+		rows = append(rows, statusRow{
+			Name:     n,
+			LoggedIn: a.mgr.Creds.LoggedIn(a.p.ConfigDir(n, prim), prim),
+			Usage:    usage.Read(a.p.ConfigJSON(n, prim)),
+		})
+	}
+	writeStatus(a.out, rows, time.Now(), a.reg.WarnThreshold)
+	return 0, nil
+}
+
+func writeStatus(w io.Writer, rows []statusRow, now time.Time, threshold float64) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "PERFIL\tLOGIN\t5H\tRESET 5H\t7D\tRESET 7D\tATUALIZADO")
+	for _, r := range rows {
+		login := "não"
+		if r.LoggedIn {
+			login = "sim"
+		}
+		if !r.Usage.Known {
+			fmt.Fprintf(tw, "%s\t%s\t?\t-\t?\t-\tsem dados\n", r.Name, login)
+			continue
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, login,
+			pct(r.Usage.FiveHour, now, threshold), when(r.Usage.FiveHour.ResetsAt, now),
+			pct(r.Usage.SevenDay, now, threshold), when(r.Usage.SevenDay.ResetsAt, now),
+			ago(r.Usage.FetchedAt, now))
+	}
+	tw.Flush()
+}
+
+func pct(w usage.Window, now time.Time, threshold float64) string {
+	v := w.At(now)
+	s := fmt.Sprintf("%.0f%%", v)
+	if v >= threshold {
+		s += " !"
+	}
+	return s
+}
+
+func when(t, now time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	if now.After(t) {
+		return "resetado"
+	}
+	return t.Local().Format("02/01 15:04")
+}
+
+func ago(t, now time.Time) string {
+	if t.IsZero() || t.Unix() <= 0 {
+		return "-"
+	}
+	d := now.Sub(t)
+	switch {
+	case d < time.Minute:
+		return "agora"
+	case d < time.Hour:
+		return fmt.Sprintf("há %dmin", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("há %dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("há %dd", int(d.Hours()/24))
+	}
+}
+
+func (a *app) use(args []string) (int, error) {
+	before, after := splitArgs(args)
+	if len(before) != 1 {
+		return 2, errors.New("uso: csm use <nome> [-- args do claude]")
+	}
+	return a.runner().Launch(before[0], after)
+}
+
+func (a *app) runAuto(args []string) (int, error) {
+	before, after := splitArgs(args)
+	if len(before) != 0 {
+		return 2, errors.New("uso: csm run [-- args do claude]")
+	}
+	return a.runner().Auto(after)
+}
+
+func (a *app) sync() (int, error) {
+	fmt.Fprintln(a.out, "Dica: feche sessões abertas dos perfis antes do sync.")
+	for _, n := range a.reg.Profiles {
+		res, err := a.mgr.Link(n, a.reg.ExtraShared)
+		if err != nil {
+			return 1, fmt.Errorf("%s: %w", n, err)
+		}
+		if err := claudejson.SyncMCP(a.p.PrimaryJSON(), a.p.ProfileJSON(n)); err != nil {
+			return 1, fmt.Errorf("%s: %w", n, err)
+		}
+		fmt.Fprintf(a.out, "%s: %d link(s) criado(s), mcpServers sincronizados", n, len(res.Created))
+		if len(res.Conflicts) > 0 {
+			fmt.Fprintf(a.out, "; conflito (arquivo real no lugar do link): %s", strings.Join(res.Conflicts, ", "))
+		}
+		fmt.Fprintln(a.out)
+	}
+	return 0, nil
+}
+
+func (a *app) doctor() (int, error) {
+	problems := 0
+	report := func(ok bool, msg string) {
+		mark := " ok "
+		if !ok {
+			mark = "ERRO"
+			problems++
+		}
+		fmt.Fprintf(a.out, "[%s] %s\n", mark, msg)
+	}
+	bin, err := exec.LookPath("claude")
+	report(err == nil, "claude no PATH "+bin)
+	if err == nil {
+		if v, err := exec.Command(bin, "--version").Output(); err == nil {
+			fmt.Fprintf(a.out, "       versão: %s", v)
+		}
+	}
+	_, err = os.Stat(a.p.PrimaryDir())
+	report(err == nil, "config principal "+a.p.PrimaryDir())
+	for _, n := range a.reg.All() {
+		prim := a.reg.IsPrimary(n)
+		report(a.mgr.Creds.LoggedIn(a.p.ConfigDir(n, prim), prim), n+": login salvo")
+		report(usage.Read(a.p.ConfigJSON(n, prim)).Known, n+": dados de uso legíveis (use o perfil uma vez se faltar)")
+		if !prim {
+			b := a.mgr.Broken(n, a.reg.ExtraShared)
+			msg := n + ": links compartilhados"
+			if len(b) > 0 {
+				msg += " quebrados: " + strings.Join(b, ", ") + " (rode csm sync)"
+			}
+			report(len(b) == 0, msg)
+		}
+	}
+	if problems > 0 {
+		return 1, nil
+	}
+	return 0, nil
+}
