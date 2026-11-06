@@ -1,0 +1,192 @@
+// Package runner launches Claude Code on a profile, watches its usage and
+// offers to continue the conversation on another account when it runs out.
+package runner
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"claude-subscription-manager/internal/paths"
+	"claude-subscription-manager/internal/registry"
+	"claude-subscription-manager/internal/usage"
+)
+
+type Runner struct {
+	P         paths.Paths
+	Reg       registry.Registry
+	ClaudeBin string
+	Notify    func(title, msg string)
+	Prompt    func(question string) bool
+	Now       func() time.Time
+	Out       io.Writer
+	Poll      time.Duration // 0 → Reg.PollSeconds
+}
+
+func (r Runner) env(name string) []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") {
+			out = append(out, kv)
+		}
+	}
+	if !r.Reg.IsPrimary(name) {
+		out = append(out, "CLAUDE_CONFIG_DIR="+r.P.ProfileDir(name))
+	}
+	return out
+}
+
+func (r Runner) usageOf(name string) usage.Usage {
+	return usage.Read(r.P.ConfigJSON(name, r.Reg.IsPrimary(name)))
+}
+
+func (r Runner) Candidates() []usage.Candidate {
+	var c []usage.Candidate
+	for _, n := range r.Reg.All() {
+		c = append(c, usage.Candidate{Name: n, Usage: r.usageOf(n)})
+	}
+	return c
+}
+
+// Launch runs Claude Code on one profile and returns its exit code.
+func (r Runner) Launch(name string, args []string) (int, error) {
+	if !r.Reg.Has(name) {
+		return 1, fmt.Errorf("perfil %q não existe", name)
+	}
+	bin, err := exec.LookPath(r.ClaudeBin)
+	if err != nil {
+		return 1, fmt.Errorf("claude não encontrado no PATH; instale: https://claude.com/claude-code")
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Env = r.env(name)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM) // Ctrl+C belongs to Claude, not csm
+	defer signal.Stop(sig)
+
+	if err := cmd.Start(); err != nil {
+		return 1, err
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); r.watch(name, done) }()
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case s := <-sig:
+				if s == syscall.SIGTERM {
+					_ = cmd.Process.Signal(s)
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	err = cmd.Wait()
+	close(done)
+	wg.Wait()
+	if ee, ok := err.(*exec.ExitError); ok {
+		return ee.ExitCode(), nil
+	}
+	if err != nil {
+		return 1, err
+	}
+	return 0, nil
+}
+
+func (r Runner) watch(name string, done <-chan struct{}) {
+	every := r.Poll
+	if every <= 0 {
+		sec := r.Reg.PollSeconds
+		if sec <= 0 {
+			sec = 30
+		}
+		every = time.Duration(sec) * time.Second
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	warned := false
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+			eff := r.usageOf(name).Effective(r.Now())
+			switch {
+			case eff >= r.Reg.WarnThreshold && !warned:
+				warned = true
+				r.Notify("Claude: limite quase no fim",
+					fmt.Sprintf("Conta %s em %.0f%%. Ao sair (/exit), o csm oferece continuar em outra conta.", name, eff))
+			case eff >= 0 && eff < r.Reg.WarnThreshold:
+				warned = false
+			}
+		}
+	}
+}
+
+// Auto opens the account with most remaining usage and, when it runs out,
+// offers to continue the same conversation on the next best account.
+func (r Runner) Auto(args []string) (int, error) {
+	now := r.Now()
+	ranked := usage.Rank(r.Candidates(), now)
+	current := ranked[0].Name
+	if !ranked[0].Usage.Known {
+		fmt.Fprintf(r.Out, "csm: uso das contas desconhecido; abrindo %s sem troca automática confiável.\n", current)
+	}
+	for {
+		code, err := r.Launch(current, args)
+		if err != nil {
+			return code, err
+		}
+		now = r.Now()
+		cur := r.usageOf(current).Effective(now)
+		if cur < r.Reg.WarnThreshold {
+			return code, nil
+		}
+		cands := r.Candidates()
+		next, ok := usage.Next(cands, current, r.Reg.WarnThreshold, now)
+		if !ok {
+			if t, ok := usage.SoonestReset(cands, r.Reg.WarnThreshold, now); ok {
+				fmt.Fprintf(r.Out, "csm: todas as contas no limite. Próximo reset: %s\n", t.Local().Format("02/01 15:04"))
+			} else {
+				fmt.Fprintln(r.Out, "csm: nenhuma outra conta disponível.")
+			}
+			return code, nil
+		}
+		q := fmt.Sprintf("Conta %s em %.0f%%. Trocar para %s (%.0f%%) e continuar a conversa? [S/n] ",
+			current, cur, next.Name, next.Usage.Effective(now))
+		if !r.Prompt(q) {
+			return code, nil
+		}
+		current = next.Name
+		args = ContinueArgs(args)
+	}
+}
+
+// ContinueArgs drops resume/continue flags and prepends --continue.
+func ContinueArgs(args []string) []string {
+	out := []string{"--continue"}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-c" || a == "--continue":
+		case a == "-r" || a == "--resume":
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
+		case strings.HasPrefix(a, "--resume="):
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
+}
