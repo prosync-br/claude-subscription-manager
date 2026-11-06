@@ -1,0 +1,24 @@
+package paths
+
+import "testing"
+
+func TestLayout(t *testing.T) {
+	p := Paths{Home: "/h"}
+	cases := [][2]string{
+		{p.PrimaryDir(), "/h/.claude"},
+		{p.PrimaryJSON(), "/h/.claude.json"},
+		{p.ProfilesRoot(), "/h/.claude-profiles"},
+		{p.Registry(), "/h/.claude-profiles/csm.json"},
+		{p.ProfileDir("x"), "/h/.claude-profiles/x"},
+		{p.ProfileJSON("x"), "/h/.claude-profiles/x/.claude.json"},
+		{p.ConfigDir("x", false), "/h/.claude-profiles/x"},
+		{p.ConfigDir("x", true), "/h/.claude"},
+		{p.ConfigJSON("x", false), "/h/.claude-profiles/x/.claude.json"},
+		{p.ConfigJSON("x", true), "/h/.claude.json"},
+	}
+	for _, c := range cases {
+		if c[0] != c[1] {
+			t.Errorf("got %q want %q", c[0], c[1])
+		}
+	}
+}

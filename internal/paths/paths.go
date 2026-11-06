@@ -1,0 +1,40 @@
+package paths
+
+import (
+	"os"
+	"path/filepath"
+)
+
+// Paths resolves every location csm touches, relative to a home directory.
+type Paths struct{ Home string }
+
+func FromEnv() (Paths, error) {
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return Paths{}, err
+	}
+	return Paths{Home: h}, nil
+}
+
+func (p Paths) PrimaryDir() string             { return filepath.Join(p.Home, ".claude") }
+func (p Paths) PrimaryJSON() string            { return filepath.Join(p.Home, ".claude.json") }
+func (p Paths) ProfilesRoot() string           { return filepath.Join(p.Home, ".claude-profiles") }
+func (p Paths) Registry() string               { return filepath.Join(p.ProfilesRoot(), "csm.json") }
+func (p Paths) ProfileDir(name string) string  { return filepath.Join(p.ProfilesRoot(), name) }
+func (p Paths) ProfileJSON(name string) string { return filepath.Join(p.ProfileDir(name), ".claude.json") }
+
+// ConfigDir is the Claude config dir of a profile (primary → ~/.claude).
+func (p Paths) ConfigDir(name string, primary bool) string {
+	if primary {
+		return p.PrimaryDir()
+	}
+	return p.ProfileDir(name)
+}
+
+// ConfigJSON is the .claude.json of a profile (primary → ~/.claude.json).
+func (p Paths) ConfigJSON(name string, primary bool) string {
+	if primary {
+		return p.PrimaryJSON()
+	}
+	return p.ProfileJSON(name)
+}
