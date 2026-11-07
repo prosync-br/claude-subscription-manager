@@ -73,3 +73,53 @@ func SyncMCP(primary, dest string) error {
 	}
 	return writeMap(dest, dst)
 }
+
+const trustKey = "hasTrustDialogAccepted"
+
+func trusted(m map[string]json.RawMessage, folder string) bool {
+	var f struct {
+		Projects map[string]map[string]any `json:"projects"`
+	}
+	b, err := json.Marshal(m)
+	if err != nil || json.Unmarshal(b, &f) != nil {
+		return false
+	}
+	return f.Projects[folder][trustKey] == true
+}
+
+// CopyTrust marks folder as trusted in dest when src already trusts it, so
+// resuming on another account doesn't stop at Claude Code's trust dialog. It
+// changes nothing else, and doesn't write when there is nothing to do.
+func CopyTrust(src, dest, folder string) error {
+	from, err := readMap(src)
+	if err != nil {
+		return err
+	}
+	to, err := readMap(dest)
+	if err != nil {
+		return err
+	}
+	if !trusted(from, folder) || trusted(to, folder) {
+		return nil
+	}
+	projects := map[string]json.RawMessage{}
+	if raw, ok := to["projects"]; ok {
+		if err := json.Unmarshal(raw, &projects); err != nil {
+			return err
+		}
+	}
+	entry := map[string]json.RawMessage{}
+	if raw, ok := projects[folder]; ok {
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return err
+		}
+	}
+	entry[trustKey] = json.RawMessage("true")
+	if projects[folder], err = json.Marshal(entry); err != nil {
+		return err
+	}
+	if to["projects"], err = json.Marshal(projects); err != nil {
+		return err
+	}
+	return writeMap(dest, to)
+}

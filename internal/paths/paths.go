@@ -27,6 +27,10 @@ func (p Paths) ProfileJSON(name string) string { return filepath.Join(p.ProfileD
 // (a dot name, so it can never collide with a profile name).
 func (p Paths) RefreshDir() string { return filepath.Join(p.ProfilesRoot(), ".refresh") }
 
+// LimitDir holds the files Claude's limit hook writes for a running csm
+// (a dot name, so it can never collide with a profile name).
+func (p Paths) LimitDir() string { return filepath.Join(p.ProfilesRoot(), ".limit") }
+
 // ConfigDir is the Claude config dir of a profile (primary → ~/.claude).
 func (p Paths) ConfigDir(name string, primary bool) string {
 	if primary {
