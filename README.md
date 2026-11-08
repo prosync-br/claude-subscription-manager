@@ -64,7 +64,11 @@ então nenhum trabalho é cortado. Isso vale para `csm run` e `csm use`.
 - **Saindo de conta com rodízio desligado:** o `csm` não troca sozinho, porque o
   contexto dela iria para outra conta. Ele avisa, e ao dar `/exit` pergunta `[S/n]`.
 - **Sem conta disponível:** o Claude fica aberto e uma notificação mostra qual
-  conta volta primeiro. Ao tentar de novo, o `csm` confere as contas outra vez.
+  conta volta primeiro. O `csm` espera até esse reset (mais 1 minuto), confere o
+  uso com `/usage` e, se a conta tiver limite, troca sozinho e envia `continue`.
+  Sem horário conhecido, tenta de novo a cada 30 minutos. Se a conta atual voltar
+  antes, o próprio Claude Code retoma ("continuing automatically") e o `csm` não
+  mexe. Serve para deixar o Claude trabalhando sem ninguém olhando.
 - **Conta que já bateu o limite nesta execução:** só volta depois de 10 minutos e
   se o refresh confirmar que há limite.
 

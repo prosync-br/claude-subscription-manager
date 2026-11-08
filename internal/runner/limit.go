@@ -37,6 +37,14 @@ func hookSettings(marker string) (string, error) {
 	return string(b), err
 }
 
+// limitHandler is what launch asks while Claude sits on the limit. Both return
+// the account to close Claude for ("" keeps it open) and, when every account
+// is on the limit, when to call wake to look again (zero: never).
+type limitHandler struct {
+	hit  func(sessionID string) (string, time.Time) // a turn just ended on the limit
+	wake func() (string, time.Time)                 // the time hit or wake asked for came
+}
+
 // hookEvent is the part of a hook payload csm needs.
 type hookEvent struct {
 	SessionID  string `json:"session_id"`
