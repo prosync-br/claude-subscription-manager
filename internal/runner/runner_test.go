@@ -33,7 +33,7 @@ if [ -n "$CSM_TEST_SLEEP" ]; then sleep "$CSM_TEST_SLEEP"; fi
 if [ -z "$CLAUDE_CONFIG_DIR" ] && [ -n "$CSM_TEST_RAISE" ]; then cp "$CSM_TEST_RAISE" "$CSM_TEST_PRIMARY_JSON"; fi
 if [ -n "$settings" ] && { [ "$CSM_TEST_LIMIT_ON" = all ] || [ "$CSM_TEST_LIMIT_ON" = "${CLAUDE_CONFIG_DIR:-primary}" ]; }; then
   marker=$(printf '%s' "$settings" | sed -n "s/.*'\(.*\)'.*/\1/p")
-  printf '{"session_id":"%s","error":"rate_limit"}' "${CSM_TEST_HOOK_SID:-$sid}" > "$marker"
+  printf '{"hook_event_name":"%s","session_id":"%s","transcript_path":"%s","error":"rate_limit"}' "${CSM_TEST_EVENT:-StopFailure}" "${CSM_TEST_HOOK_SID:-$sid}" "$CSM_TEST_TRANSCRIPT" > "$marker"
   trap 'kill $! 2>/dev/null; exit 143' TERM
   sleep "${CSM_TEST_STAY:-5}" & wait $!
 fi
@@ -78,6 +78,8 @@ func newTestRunner(t *testing.T) (Runner, string) {
 	t.Setenv("CSM_TEST_LIMIT_ON", "")
 	t.Setenv("CSM_TEST_STAY", "")
 	t.Setenv("CSM_TEST_HOOK_SID", "")
+	t.Setenv("CSM_TEST_EVENT", "")
+	t.Setenv("CSM_TEST_TRANSCRIPT", "")
 	t.Setenv("CSM_TEST_PROJ", filepath.Join(p.PrimaryDir(), "projects", "-work-proj"))
 	r := Runner{
 		Cwd: "/work/proj",
@@ -795,5 +797,40 @@ func TestSwitchCarriesFolderTrustToNextAccount(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "hasTrustDialogAccepted") || !strings.Contains(string(b), "cachedUsageUtilization") {
 		t.Fatalf("got %s", b)
+	}
+}
+
+func TestGraceStopSwitchesAccount(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	t.Setenv("CSM_TEST_EVENT", "Stop")
+	t.Setenv("CSM_TEST_TRANSCRIPT", transcript(t, tPrompt, tGrace, tReply, tStopSummary))
+	r.Prompt = noPrompt(t)
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readLog(t, log)
+	if len(got) != 2 || !strings.HasPrefix(got[1], r.P.ProfileDir("conta2")+" --resume ") || !strings.HasSuffix(got[1], " continue") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestNormalStopKeepsAccount(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	t.Setenv("CSM_TEST_EVENT", "Stop")
+	t.Setenv("CSM_TEST_TRANSCRIPT", transcript(t, tPrompt, tReply, tStopSummary))
+	t.Setenv("CSM_TEST_STAY", "0.3")
+	r.Prompt = noPrompt(t)
+	code, err := r.Auto(nil)
+	if err != nil || code != 3 { // 143 would mean csm closed it
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if got := readLog(t, log); len(got) != 1 {
+		t.Fatalf("got %q", got)
 	}
 }
