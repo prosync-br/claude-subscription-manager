@@ -203,7 +203,7 @@ func (r Runner) launch(name string, args []string, onLimit *limitHandler) (code 
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); r.watch(name, done) }()
+	go func() { defer wg.Done(); r.watch(name, onLimit != nil, done) }()
 	go func() {
 		defer wg.Done()
 		for {
@@ -288,7 +288,9 @@ func (r Runner) watchLimit(cmd *exec.Cmd, marker string, lim *limitHandler, done
 	}
 }
 
-func (r Runner) watch(name string, done <-chan struct{}) {
+// watch warns once the account nears the limit. auto tells whether csm
+// switches on its own when the limit comes (launch got a limit handler).
+func (r Runner) watch(name string, auto bool, done <-chan struct{}) {
 	every := r.Poll
 	if every <= 0 {
 		sec := r.Reg.PollSeconds
@@ -309,13 +311,22 @@ func (r Runner) watch(name string, done <-chan struct{}) {
 			switch {
 			case eff >= r.Reg.WarnThreshold && !warned:
 				warned = true
-				r.Notify("Claude: limite quase no fim",
-					fmt.Sprintf("Conta %s em %.0f%%. Ao sair (/exit), o csm oferece continuar em outra conta.", name, eff))
+				r.Notify("Claude: limite quase no fim", warnMsg(name, eff, auto, r.Reg.Rotates(name)))
 			case eff >= 0 && eff < r.Reg.WarnThreshold:
 				warned = false
 			}
 		}
 	}
+}
+
+func warnMsg(name string, pct float64, auto, rotates bool) string {
+	switch {
+	case auto && rotates:
+		return fmt.Sprintf("Conta %s em %.0f%%. Ao bater o limite, o csm troca sozinho de conta e continua.", name, pct)
+	case auto:
+		return fmt.Sprintf("Conta %s em %.0f%%. Ela não tem rodízio: ao bater o limite, dê /exit para escolher se troca de conta.", name, pct)
+	}
+	return fmt.Sprintf("Conta %s em %.0f%%. Ao sair (/exit), o csm oferece continuar em outra conta.", name, pct)
 }
 
 func (r Runner) cwd() (string, error) {

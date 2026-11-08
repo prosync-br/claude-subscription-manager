@@ -950,3 +950,18 @@ func TestNextTry(t *testing.T) {
 		t.Fatalf("fallback: got %v want %v", got, want)
 	}
 }
+
+func TestWarnMsg(t *testing.T) {
+	for _, c := range []struct {
+		auto, rotates bool
+		want          string
+	}{
+		{true, true, "troca sozinho"},
+		{true, false, "não tem rodízio"},
+		{false, true, "Ao sair (/exit)"},
+	} {
+		if got := warnMsg("principal", 99, c.auto, c.rotates); !strings.Contains(got, c.want) || !strings.Contains(got, "principal em 99%") {
+			t.Errorf("auto=%v rotates=%v: %q", c.auto, c.rotates, got)
+		}
+	}
+}
