@@ -247,6 +247,7 @@ func (r Runner) watchLimit(cmd *exec.Cmd, marker string, lim *limitHandler, done
 	defer t.Stop()
 	var wakeAt time.Time // set while every account is on the limit
 	var transcript string
+	var limitAt time.Time // wall clock, to compare with transcript timestamps
 	for {
 		select {
 		case <-done:
@@ -260,10 +261,10 @@ func (r Runner) watchLimit(cmd *exec.Cmd, marker string, lim *limitHandler, done
 				wakeAt = time.Time{} // a turn ended fine: the account has room again
 				continue
 			}
-			transcript = ev.Transcript
+			transcript, limitAt = ev.Transcript, time.Now()
 			target, wakeAt = lim.hit(ev.SessionID)
 		} else if !wakeAt.IsZero() && !r.Now().Before(wakeAt) {
-			if transcript != "" && !turnHitLimit(transcript) {
+			if transcript != "" && answeredSince(transcript, limitAt) {
 				wakeAt = time.Time{} // Claude went on by itself (its own reset came first)
 				continue
 			}

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Transcript lines shaped like Claude Code's (only the fields csm reads).
@@ -97,5 +98,28 @@ func TestHookSettingsAlsoWatchesStop(t *testing.T) {
 	}
 	if !strings.Contains(got, `"Stop":[{"hooks"`) {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestAnsweredSince(t *testing.T) {
+	at := func(ts, line string) string {
+		return strings.Replace(line, "{", `{"timestamp":"`+ts+`",`, 1)
+	}
+	limit := time.Date(2026, 11, 8, 5, 56, 44, 0, time.UTC)
+	cases := []struct {
+		name  string
+		lines []string
+		want  bool
+	}{
+		{"idle on the limit menu", []string{at("2026-11-08T05:42:17.000Z", tReply), at("2026-11-08T05:42:18.000Z", tDuration)}, false},
+		{"only the limit error after", []string{at("2026-11-08T05:42:17.000Z", tReply), at("2026-11-08T06:00:00.000Z", tAPI429)}, false},
+		{"notes queued, no reply", []string{at("2026-11-08T05:42:17.000Z", tReply), at("2026-11-08T06:02:51.000Z", tTaskNote)}, false},
+		{"replied after a reset", []string{at("2026-11-08T05:42:17.000Z", tReply), at("2026-11-08T07:51:00.000Z", tResetMeta), at("2026-11-08T07:51:05.000Z", tToolUse)}, true},
+		{"no timestamps", []string{tReply, tToolUse}, false},
+	}
+	for _, c := range cases {
+		if got := answeredSince(transcript(t, c.lines...), limit); got != c.want {
+			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		}
 	}
 }

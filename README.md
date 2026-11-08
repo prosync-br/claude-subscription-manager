@@ -67,8 +67,10 @@ então nenhum trabalho é cortado. Isso vale para `csm run` e `csm use`.
   conta volta primeiro. O `csm` espera até esse reset (mais 1 minuto), confere o
   uso com `/usage` e, se a conta tiver limite, troca sozinho e envia `continue`.
   Sem horário conhecido, tenta de novo a cada 30 minutos. Se a conta atual voltar
-  antes, o próprio Claude Code retoma ("continuing automatically") e o `csm` não
-  mexe. Serve para deixar o Claude trabalhando sem ninguém olhando.
+  antes e o Claude já tiver respondido de novo, o `csm` não mexe. Vale também
+  quando quem bate o limite são agentes em background: o Claude fica parado no
+  menu "What do you want to do?" e o `csm` troca de conta mesmo assim. Serve para
+  deixar o Claude trabalhando sem ninguém olhando.
 - **Conta que já bateu o limite nesta execução:** só volta depois de 10 minutos e
   se o refresh confirmar que há limite.
 
