@@ -702,7 +702,6 @@ func TestLimitConfirmsTargetBeforeClosing(t *testing.T) {
 	}
 }
 
-
 func TestUserSettingsFlagTurnsAutoSwitchOff(t *testing.T) {
 	r, log := newTestRunner(t)
 	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
@@ -832,5 +831,110 @@ func TestNormalStopKeepsAccount(t *testing.T) {
 	}
 	if got := readLog(t, log); len(got) != 1 {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// clock is a test time csm reads while the fake Claude keeps running.
+type clock struct{ ns atomic.Int64 }
+
+func newClock(t time.Time) *clock { c := &clock{}; c.set(t); return c }
+func (c *clock) now() time.Time   { return time.Unix(0, c.ns.Load()).UTC() }
+func (c *clock) set(t time.Time)  { c.ns.Store(t.UnixNano()) }
+
+func TestLimitWithNoAccountSwitchesWhenOneResets(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), freshJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), freshJSON(99)) // resets at now+3h
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	t.Setenv("CSM_TEST_STAY", "3")
+	t.Setenv("CSM_TEST_TRANSCRIPT", transcript(t, tPrompt, tAPI429, tNotice, tDuration))
+	c := newClock(now)
+	r.Now = c.now
+	var mu sync.Mutex
+	var notes []string
+	r.Notify = func(_, m string) {
+		mu.Lock()
+		notes = append(notes, m)
+		mu.Unlock()
+		c.set(now.Add(3*time.Hour + 2*time.Minute)) // the night goes by
+	}
+	var refreshed int32
+	r.Refresh = func(name string) error {
+		atomic.AddInt32(&refreshed, 1)
+		pct := 99.0
+		if name == "conta2" && c.now().After(now.Add(3*time.Hour)) {
+			pct = 0 // its window reset
+		}
+		writeFile(t, r.P.ConfigJSON(name, r.Reg.IsPrimary(name)), fmt.Sprintf(
+			`{"cachedUsageUtilization":{"fetchedAtMs":%d,"utilization":{"five_hour":{"utilization":%v,"resets_at":%q}}}}`,
+			c.now().UnixMilli(), pct, c.now().Add(5*time.Hour).Format(time.RFC3339)))
+		return nil
+	}
+	r.Prompt = noPrompt(t)
+	start := time.Now()
+	code, err := r.Auto(nil)
+	if err != nil || code != 3 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if time.Since(start) > 2500*time.Millisecond {
+		t.Fatalf("waited for Claude to exit instead of switching")
+	}
+	got := readLog(t, log)
+	if len(got) != 2 || !strings.HasPrefix(got[1], r.P.ProfileDir("conta2")+" --resume ") || !strings.HasSuffix(got[1], " continue") {
+		t.Fatalf("got %q", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if j := strings.Join(notes, " | "); !strings.Contains(j, "Próximo reset: conta2") || !strings.Contains(j, "Continuando a conversa em conta2") {
+		t.Fatalf("notes %q", notes)
+	}
+}
+
+func TestLimitWaitEndsWhenClaudeGoesOnByItself(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), freshJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), freshJSON(99))
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	t.Setenv("CSM_TEST_STAY", "0.5")
+	// The current account reset first and Claude already resumed on it.
+	t.Setenv("CSM_TEST_TRANSCRIPT", transcript(t, tPrompt, tAPI429, tNotice, tDuration, tResetNotice, tResetMeta, tToolUse))
+	c := newClock(now)
+	r.Now = c.now
+	r.Notify = func(string, string) { c.set(now.Add(4 * time.Hour)) }
+	r.Refresh = func(name string) error {
+		writeFile(t, r.P.ConfigJSON(name, r.Reg.IsPrimary(name)), freshJSON(0))
+		return nil
+	}
+	r.Prompt = func(string) bool { return false } // asked only after Claude exits
+	code, err := r.Auto(nil)
+	if err != nil || code != 3 { // 143 would mean csm cut Claude off mid-work
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if got := readLog(t, log); len(got) != 1 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestNextTry(t *testing.T) {
+	r, _ := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), freshJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), freshJSON(99))
+	if got, want := r.nextTry("principal", "principal", map[string]time.Time{}), now.Add(3*time.Hour+resetSlack); !got.Equal(want) {
+		t.Fatalf("soonest reset: got %v want %v", got, want)
+	}
+	// conta2 hit the limit in this run but its cache shows room: retry after retryAfter.
+	writeFile(t, r.P.ProfileJSON("conta2"), freshJSON(20))
+	hit := map[string]time.Time{"conta2": now.Add(-5 * time.Minute)}
+	if got, want := r.nextTry("principal", "principal", hit), now.Add(5*time.Minute); !got.Equal(want) {
+		t.Fatalf("hit retry: got %v want %v", got, want)
+	}
+	hit["conta2"] = now.Add(-time.Hour)
+	if got, want := r.nextTry("principal", "principal", hit), now.Add(minTry); !got.Equal(want) {
+		t.Fatalf("floor: got %v want %v", got, want)
+	}
+	// Nothing known about the others.
+	writeFile(t, r.P.ProfileJSON("conta2"), "{}")
+	if got, want := r.nextTry("principal", "principal", map[string]time.Time{}), now.Add(fallbackTry); !got.Equal(want) {
+		t.Fatalf("fallback: got %v want %v", got, want)
 	}
 }

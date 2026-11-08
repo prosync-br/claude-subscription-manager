@@ -164,7 +164,7 @@ func (r Runner) Launch(name string, args []string) (int, error) {
 // launch runs Claude Code on one profile. When Claude hits the usage limit it
 // calls onLimit with the session in use; a non-empty result closes Claude and
 // comes back as target, so the caller can continue there.
-func (r Runner) launch(name string, args []string, onLimit func(sessionID string) string) (code int, target string, err error) {
+func (r Runner) launch(name string, args []string, onLimit *limitHandler) (code int, target string, err error) {
 	if !r.Reg.Has(name) {
 		return 1, "", fmt.Errorf("perfil %q não existe", name)
 	}
@@ -237,26 +237,38 @@ func (r Runner) launch(name string, args []string, onLimit func(sessionID string
 }
 
 // watchLimit waits for a turn that ends on the limit. Each hit asks onLimit again, so an
-// account that frees up is used on the next attempt. It returns the account
-// Claude was closed for, or "" if Claude exited on its own.
-func (r Runner) watchLimit(cmd *exec.Cmd, marker string, onLimit func(string) string, done <-chan struct{}) string {
+// account that frees up is used on the next attempt. While every account is
+// on the limit it wakes up at the time onLimit gave and asks again, so an
+// unattended session moves on as soon as another account resets, unless
+// Claude already went on by itself. It returns the account Claude was closed
+// for, or "" if Claude exited on its own.
+func (r Runner) watchLimit(cmd *exec.Cmd, marker string, lim *limitHandler, done <-chan struct{}) string {
 	t := time.NewTicker(r.limitPoll())
 	defer t.Stop()
+	var wakeAt time.Time // set while every account is on the limit
+	var transcript string
 	for {
 		select {
 		case <-done:
 			return ""
 		case <-t.C:
 		}
-		ev, ok := readMarker(marker)
-		if !ok {
-			continue
+		target := ""
+		if ev, ok := readMarker(marker); ok {
+			_ = os.Remove(marker)
+			if !ev.limited() {
+				wakeAt = time.Time{} // a turn ended fine: the account has room again
+				continue
+			}
+			transcript = ev.Transcript
+			target, wakeAt = lim.hit(ev.SessionID)
+		} else if !wakeAt.IsZero() && !r.Now().Before(wakeAt) {
+			if transcript != "" && !turnHitLimit(transcript) {
+				wakeAt = time.Time{} // Claude went on by itself (its own reset came first)
+				continue
+			}
+			target, wakeAt = lim.wake()
 		}
-		_ = os.Remove(marker)
-		if !ev.limited() {
-			continue
-		}
-		target := onLimit(ev.SessionID)
 		if target == "" {
 			continue
 		}
@@ -377,19 +389,64 @@ func (r Runner) pickNext(first, current string, hit map[string]time.Time, out io
 // limitTarget decides what happens while Claude sits on the limit: the account
 // to close it for, or "" to leave it open. Leaving an account with rotation
 // off needs the user's yes, because its context would reach another account,
-// and csm can only ask once Claude gave the terminal back.
-func (r Runner) limitTarget(first, current string, hit map[string]time.Time) string {
+// and csm can only ask once Claude gave the terminal back. With no account
+// free it also says when to look again (zero: don't). quiet skips the
+// notification, for the retries.
+func (r Runner) limitTarget(first, current string, hit map[string]time.Time, quiet bool) (string, time.Time) {
 	const title = "Claude: limite atingido"
 	if !r.Reg.Rotates(current) {
-		r.Notify(title, fmt.Sprintf("Conta %s sem rodízio. Dê /exit para escolher se troca de conta.", current))
-		return ""
+		if !quiet {
+			r.Notify(title, fmt.Sprintf("Conta %s sem rodízio. Dê /exit para escolher se troca de conta.", current))
+		}
+		return "", time.Time{}
 	}
 	cands, next, ok := r.pickNext(first, current, hit, io.Discard)
 	if !ok {
-		r.Notify(title, r.noAccountMsg(cands, r.Now()))
-		return ""
+		at := r.nextTry(first, current, hit)
+		if !quiet {
+			r.Notify(title, r.noAccountMsg(cands, r.Now())+". O csm troca sozinho quando ela voltar.")
+		}
+		return "", at
 	}
-	return next.Name
+	if quiet {
+		r.Notify("Claude: conta liberada", fmt.Sprintf("Continuando a conversa em %s.", next.Name))
+	}
+	return next.Name, time.Time{}
+}
+
+const (
+	minTry      = 2 * time.Minute  // never look again sooner than this
+	fallbackTry = 30 * time.Minute // when no reset time is known
+	resetSlack  = time.Minute      // the server may lag the advertised reset
+)
+
+// nextTry is when to look for a free account again while every one is on the
+// limit: just after the soonest reset among the other accounts, or when an
+// account that hit the limit in this run (and whose cache shows no limit, so
+// no reset time) may be tried again.
+func (r Runner) nextTry(first, current string, hit map[string]time.Time) time.Time {
+	now := r.Now()
+	others := slices.DeleteFunc(r.pool(first), func(c usage.Candidate) bool { return c.Name == current })
+	var at time.Time
+	if _, reset, ok := usage.SoonestReset(others, r.Reg.WarnThreshold, now); ok {
+		at = reset.Add(resetSlack)
+	}
+	for _, c := range others {
+		h, wasHit := hit[c.Name]
+		if !wasHit || c.Usage.Effective(now) >= r.Reg.WarnThreshold {
+			continue
+		}
+		if t := h.Add(retryAfter); at.IsZero() || t.Before(at) {
+			at = t
+		}
+	}
+	if at.IsZero() {
+		at = now.Add(fallbackTry)
+	}
+	if min := now.Add(minTry); at.Before(min) {
+		at = min
+	}
+	return at
 }
 
 // Auto opens the rotating account whose weekly tokens expire first and, when
@@ -462,13 +519,16 @@ func (r Runner) drive(first string, plan session.Plan, projDir string) (int, err
 	for {
 		limited := false
 		started := time.Now()
-		code, target, err := r.launch(current, launchArgs, func(sessionID string) string {
-			limited = true
-			hit[current] = r.Now()
-			if sessionID != "" { // the hook knows best: /clear starts a new one
-				id = sessionID
-			}
-			return r.limitTarget(first, current, hit)
+		code, target, err := r.launch(current, launchArgs, &limitHandler{
+			hit: func(sessionID string) (string, time.Time) {
+				limited = true
+				hit[current] = r.Now()
+				if sessionID != "" { // the hook knows best: /clear starts a new one
+					id = sessionID
+				}
+				return r.limitTarget(first, current, hit, false)
+			},
+			wake: func() (string, time.Time) { return r.limitTarget(first, current, hit, true) },
 		})
 		if err != nil {
 			return code, err
