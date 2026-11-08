@@ -68,8 +68,12 @@ então nenhum trabalho é cortado. Isso vale para `csm run` e `csm use`.
 - **Conta que já bateu o limite nesta execução:** só volta depois de 10 minutos e
   se o refresh confirmar que há limite.
 
-A detecção usa o hook `StopFailure` do Claude Code, passado por `--settings` só
-para a sessão aberta pelo `csm`, sem alterar seu `settings.json`. Se você passar
+A detecção usa os hooks `StopFailure` e `Stop` do Claude Code, passados por
+`--settings` só para a sessão aberta pelo `csm`, sem alterar seu `settings.json`.
+O `Stop` cobre o caso em que o Claude não dá erro: ele avisa o modelo que o limite
+chegou, o modelo encerra e aparece `Usage limit reached · continuing
+automatically`. O `csm` confirma pelo transcript, olhando só os avisos que o
+próprio Claude Code grava no turno. Se você passar
 seu próprio `--settings`, a troca automática fica desligada e vale a pergunta ao
 sair com a conta em 95%.
 

@@ -236,7 +236,7 @@ func (r Runner) launch(name string, args []string, onLimit func(sessionID string
 	return 0, target, nil
 }
 
-// watchLimit waits for the limit hook. Each hit asks onLimit again, so an
+// watchLimit waits for a turn that ends on the limit. Each hit asks onLimit again, so an
 // account that frees up is used on the next attempt. It returns the account
 // Claude was closed for, or "" if Claude exited on its own.
 func (r Runner) watchLimit(cmd *exec.Cmd, marker string, onLimit func(string) string, done <-chan struct{}) string {
@@ -248,12 +248,15 @@ func (r Runner) watchLimit(cmd *exec.Cmd, marker string, onLimit func(string) st
 			return ""
 		case <-t.C:
 		}
-		id, ok := readMarker(marker)
+		ev, ok := readMarker(marker)
 		if !ok {
 			continue
 		}
 		_ = os.Remove(marker)
-		target := onLimit(id)
+		if !ev.limited() {
+			continue
+		}
+		target := onLimit(ev.SessionID)
 		if target == "" {
 			continue
 		}
