@@ -90,7 +90,8 @@ func (e hookEvent) limited() bool {
 const tailSize = 1 << 20
 
 type entry struct {
-	Type    string          `json:"type"`
+	Type      string          `json:"type"`
+	Timestamp string          `json:"timestamp"`
 	IsMeta  bool            `json:"isMeta"`
 	Subtype string          `json:"subtype"`
 	Content json.RawMessage `json:"content"`
@@ -141,37 +142,46 @@ func (e entry) limitSign() bool {
 	return false
 }
 
-// turnHitLimit reports whether the transcript's last turn hit the limit.
-func turnHitLimit(path string) bool {
+// readTail parses the transcript's last tailSize bytes; broken lines are
+// skipped.
+func readTail(path string) []entry {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return nil
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return false
+		return nil
 	}
 	start := max(info.Size()-tailSize, 0)
 	b, err := io.ReadAll(io.NewSectionReader(f, start, info.Size()-start))
 	if err != nil {
-		return false
+		return nil
 	}
 	if start > 0 { // drop the line cut in half
 		if i := bytes.IndexByte(b, '\n'); i >= 0 {
 			b = b[i+1:]
 		}
 	}
+	var out []entry
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		var e entry
+		if json.Unmarshal(line, &e) == nil {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// turnHitLimit reports whether the transcript's last turn hit the limit.
+func turnHitLimit(path string) bool {
 	// A turn starts at a prompt or after the previous turn's turn_duration
 	// (Claude resumes after a reset with an injected note, not a prompt).
 	// The hook may be read after this turn's own turn_duration, so when the
 	// open segment has no messages yet, the last closed turn is the one.
 	var turn, closed []entry
-	for _, line := range bytes.Split(b, []byte("\n")) {
-		var e entry
-		if json.Unmarshal(line, &e) != nil {
-			continue
-		}
+	for _, e := range readTail(path) {
 		switch {
 		case e.Type == "system" && e.Subtype == "turn_duration":
 			closed, turn = append(turn, e), nil
@@ -185,6 +195,20 @@ func turnHitLimit(path string) bool {
 		turn = closed
 	}
 	return slices.ContainsFunc(turn, entry.limitSign)
+}
+
+// answeredSince reports a model reply written after t: Claude is working
+// again, on its own after a reset or because the user sent something. The
+// limit may have been hit by a background agent, whose errors live in its own
+// transcript, so the main transcript only tells whether Claude moved on.
+func answeredSince(path string, t time.Time) bool {
+	return slices.ContainsFunc(readTail(path), func(e entry) bool {
+		if e.Type != "assistant" || e.Error != "" {
+			return false
+		}
+		at, err := time.Parse(time.RFC3339Nano, e.Timestamp)
+		return err == nil && at.After(t)
+	})
 }
 
 func (e entry) message() bool { return e.Type == "user" || e.Type == "assistant" }

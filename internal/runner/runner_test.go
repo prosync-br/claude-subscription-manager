@@ -842,12 +842,23 @@ func (c *clock) now() time.Time   { return time.Unix(0, c.ns.Load()).UTC() }
 func (c *clock) set(t time.Time)  { c.ns.Store(t.UnixNano()) }
 
 func TestLimitWithNoAccountSwitchesWhenOneResets(t *testing.T) {
+	for name, lines := range map[string][]string{
+		"main turn": {tPrompt, tAPI429, tNotice, tDuration},
+		// Seen on 2026-11-08: background agents hit the limit while the main
+		// turn had ended normally, and Claude waited on its limit menu.
+		"background agent": {tPrompt, tReply, tStopSummary, tDuration},
+	} {
+		t.Run(name, func(t *testing.T) { testSwitchWhenOneResets(t, lines) })
+	}
+}
+
+func testSwitchWhenOneResets(t *testing.T, lines []string) {
 	r, log := newTestRunner(t)
 	writeFile(t, r.P.PrimaryJSON(), freshJSON(10))
 	writeFile(t, r.P.ProfileJSON("conta2"), freshJSON(99)) // resets at now+3h
 	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
 	t.Setenv("CSM_TEST_STAY", "3")
-	t.Setenv("CSM_TEST_TRANSCRIPT", transcript(t, tPrompt, tAPI429, tNotice, tDuration))
+	t.Setenv("CSM_TEST_TRANSCRIPT", transcript(t, lines...))
 	c := newClock(now)
 	r.Now = c.now
 	var mu sync.Mutex
@@ -897,7 +908,8 @@ func TestLimitWaitEndsWhenClaudeGoesOnByItself(t *testing.T) {
 	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
 	t.Setenv("CSM_TEST_STAY", "0.5")
 	// The current account reset first and Claude already resumed on it.
-	t.Setenv("CSM_TEST_TRANSCRIPT", transcript(t, tPrompt, tAPI429, tNotice, tDuration, tResetNotice, tResetMeta, tToolUse))
+	resumed := strings.Replace(tToolUse, `{"type":"assistant"`, `{"type":"assistant","timestamp":"2099-01-01T00:00:00.000Z"`, 1)
+	t.Setenv("CSM_TEST_TRANSCRIPT", transcript(t, tPrompt, tAPI429, tNotice, tDuration, tResetNotice, tResetMeta, resumed))
 	c := newClock(now)
 	r.Now = c.now
 	r.Notify = func(string, string) { c.set(now.Add(4 * time.Hour)) }
