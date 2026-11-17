@@ -44,6 +44,8 @@ type Runner struct {
 	Cwd string
 	// LimitPoll is how often csm checks whether Claude hit the limit (0 → 1s).
 	LimitPoll time.Duration
+	// Mode overrides the registry's mode for this run ("" → Reg.ModeOrDefault()).
+	Mode string
 }
 
 // RefreshProfile drives Claude Code's /usage for one profile in a pseudo-terminal.
@@ -153,6 +155,25 @@ func (r Runner) pool(first string) []usage.Candidate {
 		}
 	}
 	return c
+}
+
+func (r Runner) mode() string {
+	if r.Mode != "" {
+		return r.Mode
+	}
+	return r.Reg.ModeOrDefault()
+}
+
+// pick is the best account other than current: by urgency score in
+// balancear, by soonest weekly reset in rodízio.
+func (r Runner) pick(c []usage.Candidate, current string, now time.Time) (usage.Candidate, bool) {
+	if r.mode() == registry.ModeBalance {
+		if b := usage.Balance(c, []string{current}, r.Reg.WarnThreshold, now); len(b) > 0 {
+			return b[0], true
+		}
+		return usage.Candidate{}, false
+	}
+	return usage.Next(c, current, r.Reg.WarnThreshold, now)
 }
 
 // Launch runs Claude Code on one profile and returns its exit code.
@@ -386,13 +407,13 @@ func (r Runner) pickNext(first, current string, hit map[string]time.Time, out io
 		})
 	}
 	cands := candidates()
-	next, ok := usage.Next(cands, current, r.Reg.WarnThreshold, now)
+	next, ok := r.pick(cands, current, now)
 	if ok && !fresh[next.Name] && r.canRefresh(next.Name) {
 		// Confirm the target really has room before using it.
 		fmt.Fprintf(out, "csm: conferindo uso de %s...\n", next.Name)
 		if err := r.Refresh(next.Name); err == nil {
 			cands = candidates()
-			next, ok = usage.Next(cands, current, r.Reg.WarnThreshold, now)
+			next, ok = r.pick(cands, current, now)
 		}
 	}
 	return cands, next, ok
@@ -476,7 +497,7 @@ func (r Runner) Auto(args []string) (int, error) {
 	if len(pool) == 0 {
 		return 1, errors.New("nenhuma conta com rodízio ligado; use csm use <nome> ou csm rodizio <nome> on")
 	}
-	first, ok := usage.Next(pool, "", r.Reg.WarnThreshold, now)
+	first, ok := r.pick(pool, "", now)
 	if !ok {
 		i := slices.IndexFunc(pool, func(c usage.Candidate) bool { return !c.Usage.Known })
 		if i < 0 {

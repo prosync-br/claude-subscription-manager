@@ -965,3 +965,67 @@ func TestWarnMsg(t *testing.T) {
 		}
 	}
 }
+
+// fiveAndWeeklyJSON sets both windows; the 5h one resets in 3h.
+func fiveAndWeeklyJSON(five, seven float64, weekly time.Duration) string {
+	return fmt.Sprintf(`{"cachedUsageUtilization":{"fetchedAtMs":1,"utilization":{"five_hour":{"utilization":%v,"resets_at":%q},"seven_day":{"utilization":%v,"resets_at":%q}}}}`,
+		five, now.Add(3*time.Hour).Format(time.RFC3339), seven, now.Add(weekly).Format(time.RFC3339))
+}
+
+// conta2's week ends first but its 5h window is nearly full: rodízio opens
+// it, balancear prefers the primary's free window.
+func setupBalanceCase(t *testing.T) (Runner, string) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), fiveAndWeeklyJSON(10, 0, 144*time.Hour))         // 0.625
+	writeFile(t, r.P.ProfileJSON("conta2"), fiveAndWeeklyJSON(90, 50, 24*time.Hour)) // 0.208
+	return r, log
+}
+
+func TestAutoBalanceOpensHighestScore(t *testing.T) {
+	r, log := setupBalanceCase(t)
+	r.Mode = registry.ModeBalance
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 1 || !strings.HasPrefix(got[0], "primary ") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAutoRotationStillOpensSoonestWeekly(t *testing.T) {
+	r, log := setupBalanceCase(t)
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 1 || !strings.HasPrefix(got[0], r.P.ProfileDir("conta2")+" ") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestBalanceModeComesFromRegistry(t *testing.T) {
+	r, log := setupBalanceCase(t)
+	r.Reg.Mode = registry.ModeBalance
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, log); len(got) != 1 || !strings.HasPrefix(got[0], "primary ") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestLimitSwitchInBalanceUsesScore(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), fiveAndWeeklyJSON(80, 50, 24*time.Hour)) // 0.42
+	addProfile(t, &r, "conta3", true, fiveAndWeeklyJSON(0, 0, 144*time.Hour))       // 0.69
+	r.Mode = registry.ModeBalance
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	r.Prompt = noPrompt(t)
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readLog(t, log)
+	if len(got) != 2 || !strings.HasPrefix(got[1], r.P.ProfileDir("conta3")+" ") {
+		t.Fatalf("got %q", got)
+	}
+}
