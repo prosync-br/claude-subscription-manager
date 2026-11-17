@@ -77,7 +77,7 @@ New fields (English JSON keys, like the existing ones):
   []string{current}, WarnThreshold, now)`; `rodizio` → `usage.Next`. Used by
   `Auto` (open) and `pickNext` (limit switch). The limit switch works in both
   modes.
-- `env(name)` adds `CSM_PROFILE=<name>`.
+- `env(name)` adds `CSM_PROFILE=<name>` (and `CSM_SESSION`, see Detached runs).
 - `launch` adds `--append-system-prompt <orchestratorPrompt>` when csm drives
   the session (`onLimit != nil`), the run pool has ≥ 2 accounts and the current
   account rotates. Skipped when the user passed `--system-prompt*` or
@@ -107,10 +107,12 @@ csm delegar "<tarefa>" | --arquivo <f> | -        # task text, file or stdin
   [--model M] [--model-validador sonnet] [--dsp]
   [--sem-validar] [--sem-context-mode]
 csm delegar --stats
+csm delegar --aguardar <did> | --relatorio <did> | --lista | --cancelar <did>
 ```
 
 Package `internal/delegate`, with small files by concern: `delegate.go` (flow),
-`snapshot.go` (git trees), `claim.go`, `stats.go`, `prompts.go`.
+`snapshot.go` (git trees), `claim.go`, `runs.go` (detached runs, meta, report),
+`stats.go`, `prompts.go`.
 `paths.Paths` gains `DelegarDir()`.
 
 ### Flow
@@ -174,7 +176,59 @@ Package `internal/delegate`, with small files by concern: `delegate.go` (flow),
     ```
 
 Exit codes: 0 approved (or done with `--sem-validar`), 1 rejected or worker
-error, 2 usage error, 3 no account available, 4 context-mode missing.
+error, 2 usage error, 3 no account available, 4 context-mode missing,
+5 report not ready yet (`--relatorio`).
+
+Steps 1–2 (context-mode check, origin) run in the parent, so their errors come
+back at once; steps 3–10 run in the detached runner (see Detached runs).
+
+### Detached runs
+
+Problem: the orchestrator may run `csm delegar` with `run_in_background`. When
+the orchestrator's account hits the limit, `watchLimit` sends SIGTERM to Claude
+(then `Kill` after 5s). A `csm delegar` child of Claude would likely die with
+it, and even if it survived, its report would go to a closed session. So the
+flow above runs in a detached process, and the report lives in a file.
+
+1. **Start.** `csm delegar ...` creates id `<did>` and `DelegarDir()/runs/<did>/`
+   with `meta.json`:
+   `{did, pid, origin, session, cwd, paths, startedAt, state, exitCode}`,
+   `state` = `running | done | delivered | cancelled`. It then starts
+   `csm delegar --executar <did>` with `SysProcAttr{Setsid: true}` (own
+   session and process group, outside Claude's), stdin `/dev/null`,
+   stdout/stderr to `runs/<did>/log`. Task text goes to `runs/<did>/tarefa.md`
+   (0600), deleted when the run ends. Closing Claude no longer kills the run.
+2. **Parent waits.** The parent polls every 1s for `runs/<did>/relatorio.md`
+   and whether the child pid lives, prints the report, sets `delivered` and
+   exits with the child's `exitCode`. Child died without a report → ERRO
+   report from the log tail, exit 1. Parent killed → child goes on and writes
+   the report anyway.
+3. **Orchestrator session.** `Runner.env` also exports `CSM_SESSION=<id>`; it
+   follows the session id the hook reports (same `id` that `drive` already
+   tracks). Stored in `meta.session`.
+4. **Resume on the next account.** When `drive` switches accounts on the limit,
+   `continueArgs` sends `continue` plus at most 3 lines, only when the session
+   has runs not yet delivered:
+   `Delegações desta sessão: <did> pronta → csm delegar --relatorio <did>; <did2> rodando → csm delegar --aguardar <did2> (em background).`
+   No pending runs → plain `continue`, as today.
+5. **Commands.**
+   - `csm delegar --aguardar <did>`: wait, print, mark delivered.
+   - `csm delegar --relatorio <did>`: print if done (marks delivered); exit 5
+     while still running.
+   - `csm delegar --lista`: runs of the current folder (did, state, paths, age).
+   - `csm delegar --cancelar <did>`: SIGTERM to the run's process group, claim
+     released, state `cancelled`.
+6. **Normal exit of `csm run`/`csm use`.** With runs still going:
+   `csm: 2 delegações ainda rodando (csm delegar --lista).` They keep running;
+   csm never cancels them on its own.
+7. **Claims** record the detached runner's pid, not the parent's.
+8. **Cleanup.** Runs `delivered`/`cancelled` older than 7 days are deleted at
+   the start of each `csm delegar`.
+9. **Orchestrator prompt** gains: "se o csm disser que há delegações pendentes
+   ao retomar, busque os relatórios antes de continuar."
+
+Reading and writing `meta.json` goes through write-temp-then-rename (same as
+`registry.Save`), so readers never see half a file.
 
 ### Git rules for workers and validator
 
@@ -251,5 +305,17 @@ TDD, standard library only, existing patterns (`fakeClaude` shell script,
   change outside `--pastas` → blocking; git rules in args; context-mode missing
   → exit 4 without calling claude; escapes work; candidate without it leaves
   the pool; stats line per run without task text; `--stats` aggregates.
+- `delegate` detached runs: parent killed mid-run → child finishes,
+  `relatorio.md` and `state=done` exist, `tarefa.md` gone; `--aguardar` prints
+  and marks delivered; `--relatorio` exit 5 while running; `--cancelar` kills
+  the group and frees the claim; child dies without report → ERRO from log;
+  7-day cleanup; claim holds the child's pid.
+- `runner`: limit switch with a pending run of the session → resume prompt
+  lists the did with the right command; no pending → plain `continue`;
+  `CSM_SESSION` follows the hook's session id; normal exit warns about running
+  delegations.
+- End to end (phase B): orchestrator starts a background delegation, fake hook
+  forces the limit → Claude closed, delegation finishes, next account gets the
+  pending line, `--relatorio` works.
 - `cmd/csm`: parsing for `modo`, `run --balancear/--rodizio`, `delegar`;
   doctor's context-mode line.
