@@ -17,7 +17,7 @@ const orchestratorPrompt = `csm: há outras contas Claude disponíveis. Para tar
 - Divida por fatia vertical (módulo inteiro), não por camada.
 - Se for demorar, rode em background (run_in_background). Leia o relatório; não refaça o trabalho.
 - Ao retomar, se o csm disser que há delegações pendentes, busque os relatórios antes de continuar.
-- Nunca use --sem-context-mode, a não ser que o usuário peça.
+- Nunca use --sem-context-mode nem --dsp, a não ser que o usuário peça.
 - O csm não commita: commitar é com você ou com o usuário.`
 
 // hasSystemPrompt reports a user system prompt flag, which csm leaves alone.

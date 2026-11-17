@@ -307,9 +307,8 @@ func (j *job) validate(worker, prompt string, round int) (verdict, error) {
 		if j.o.ValidatorModel != "" {
 			flags = append(flags, "--model", j.o.ValidatorModel)
 		}
-		if j.o.DSP {
-			flags = append(flags, "--dangerously-skip-permissions")
-		}
+		// Never --dangerously-skip-permissions here: the validator only reads,
+		// and runs tests only where the user's own allow rules let it.
 		fmt.Fprintf(j.d.Log, "csm: validador em %s.\n", v)
 		res, err := j.c.call(v, prompt, flags, append(slices.Clone(readOnlyTools), gitRules...))
 		j.record(v, "validador", round, res)

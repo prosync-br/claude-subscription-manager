@@ -46,6 +46,17 @@ func TestRunApprovedKeepsUserGitStateIntact(t *testing.T) {
 	}
 }
 
+func TestRunPassesDSPToWorkerOnly(t *testing.T) {
+	f := newFixture(t)
+	f.reply(1, workerOK)
+	f.reply(2, approve)
+	Run(f.deps(), "principal", "x", Options{Rounds: 2, DSP: true})
+	calls := f.calls()
+	if len(calls) != 2 || !strings.Contains(calls[0], "--dangerously-skip-permissions") || strings.Contains(calls[1], "--dangerously-skip-permissions") {
+		t.Fatalf("%q", calls)
+	}
+}
+
 func TestRunRetriesOnWorkerAccount(t *testing.T) {
 	f := newFixture(t)
 	f.script(1, `echo errado > b.txt`)

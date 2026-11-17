@@ -156,7 +156,9 @@ Package `internal/delegate`, with small files by concern: `delegate.go` (flow),
    path outside them is a blocking problem (no model needed).
 8. **Validator** (skipped with `--sem-validar`): account V = first of
    `Balance(pool, [W], WarnThreshold, now)`, else W. Model `--model-validador`
-   (default `sonnet`). Same flags minus `acceptEdits`; `--disallowedTools`
+   (default `sonnet`). Same flags minus `acceptEdits` and never
+   `--dangerously-skip-permissions` (only the worker gets it, and only with an
+   explicit `--dsp`; the orchestrator prompt forbids adding it unasked); `--disallowedTools`
    adds `Edit,Write,NotebookEdit` to the git rules. Bash stays allowed so it can
    run the brief's tests. Schema:
    `{aprovado: boolean, problemas: [{bloqueante: boolean, onde: string, oque: string}]}`.
