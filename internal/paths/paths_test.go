@@ -23,3 +23,11 @@ func TestLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestDelegarPaths(t *testing.T) {
+	p := Paths{Home: "/h"}
+	if p.DelegarDir() != "/h/.claude-profiles/.delegar" || p.RunsDir() != "/h/.claude-profiles/.delegar/runs" ||
+		p.StatsPath() != "/h/.claude-profiles/.delegar/stats.jsonl" {
+		t.Fatalf("%s %s %s", p.DelegarDir(), p.RunsDir(), p.StatsPath())
+	}
+}
