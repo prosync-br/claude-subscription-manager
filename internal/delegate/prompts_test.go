@@ -38,6 +38,12 @@ func TestWorkerPromptKeepsFilesInFolder(t *testing.T) {
 	}
 }
 
+func TestValidatorPromptSaysTestsGoThroughBash(t *testing.T) {
+	if p := validatorPrompt("t", "s", "", [2]string{}, true); !strings.Contains(p, "pelo Bash") {
+		t.Fatalf("%q", p)
+	}
+}
+
 func TestDiffBlock(t *testing.T) {
 	trees := [2]string{"aaa", "bbb"}
 	if got := diffBlock("", trees, false); !strings.Contains(got, "Sem diff") {

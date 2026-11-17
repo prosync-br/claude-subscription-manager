@@ -239,11 +239,13 @@ Reading and writing `meta.json` goes through write-temp-then-rename (same as
 Worker and validator get `--allowedTools` with read tools (`Read`, `Grep`,
 `Glob`, `cat`, `ls`, `grep`, `head`, `tail`, `wc`, `git diff/status/show/log`)
 plus every `--permitir <rule>` (test and build commands). context-mode's
-MCP tools need the same, and both get all of them: its hooks steer commands
-to `ctx_execute`, so a validator without it could not run a single test (seen
-in the real run). Since the validator can then run code, csm snapshots the
-tree before and after validation; any change under the delegation's paths is
-a blocking problem and the run stops. The user's own
+MCP tools need the same: both get `ctx_search`, `ctx_index`, `ctx_stats`;
+the worker also gets `ctx_execute`, `ctx_execute_file`, `ctx_batch_execute`
+(where the savings come from). The validator gets those only through an
+explicit `--permitir ctx_execute` (code execution without isolation); its
+prompt says to run tests through Bash, where `--permitir` rules apply. As a
+second layer, csm snapshots the tree before and after validation; any change
+under the delegation's paths is a blocking problem and the run stops. The user's own
 `allow` rules in `settings.json` still apply. Found in the real end-to-end run:
 without this the validator could not even `cat` a file.
 

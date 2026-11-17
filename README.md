@@ -98,6 +98,10 @@ conta.
   `grep`, `git diff/status/show/log`…) já vem liberada; testes e build você
   libera com `--permitir "Bash(go test *)"` (repita para cada comando), além das
   regras `allow` do seu `settings.json`.
+- **context-mode:** o executor roda comandos pelo `ctx_execute` (é dali que
+  vem a economia; é execução de código como o Bash, sem isolamento). O
+  validador roda os testes pelo Bash; `--permitir ctx_execute` libera o
+  `ctx_execute` para ele também.
 - **`--dsp`:** vale só para o executor, e só se pedido. O validador sempre
   roda com as permissões normais e não pode editar arquivos; como ele roda
   testes, o `csm` confere pelo git que ele não mudou nada (se mudou, reprova).

@@ -38,6 +38,10 @@ func TestParseDelegar(t *testing.T) {
 		!reflect.DeepEqual(c.opts.Allow, []string{"Bash(go test *)", "Bash(make *)"}) {
 		t.Fatalf("%+v", c)
 	}
+	if c, _ := parseDelegar([]string{"x", "--permitir", "ctx_execute"}); !reflect.DeepEqual(c.opts.Allow,
+		[]string{"mcp__plugin_context-mode_context-mode__ctx_execute"}) {
+		t.Fatalf("ctx shorthand %+v", c.opts.Allow)
+	}
 	// An exact command also allows it with arguments.
 	if c, _ := parseDelegar([]string{"x", "--permitir", "Bash(sh test.sh)", "--permitir", "Read"}); !reflect.DeepEqual(c.opts.Allow,
 		[]string{"Bash(sh test.sh)", "Bash(sh test.sh *)", "Read"}) {

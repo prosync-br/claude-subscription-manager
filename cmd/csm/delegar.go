@@ -115,8 +115,12 @@ func parseDelegar(args []string) (delegarCmd, error) {
 }
 
 // allowRule turns an exact Bash rule into that command with or without
-// arguments: "Bash(sh test.sh)" alone misses "sh test.sh -v".
+// arguments ("Bash(sh test.sh)" alone misses "sh test.sh -v"), and ctx_*
+// into the context-mode tool's full name.
 func allowRule(r string) []string {
+	if strings.HasPrefix(r, "ctx_") { // shorthand for a context-mode tool
+		return []string{delegate.CtxTool(r)}
+	}
 	if strings.HasPrefix(r, "Bash(") && strings.HasSuffix(r, ")") && !strings.HasSuffix(r, "*)") {
 		return []string{r, strings.TrimSuffix(r, ")") + " *)"}
 	}

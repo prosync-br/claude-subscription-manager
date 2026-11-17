@@ -38,14 +38,19 @@ var gitRules = func() []string {
 	return out
 }()
 
-// ctxTool is a context-mode MCP tool's permission name.
-func ctxTool(name string) string { return "mcp__plugin_context-mode_context-mode__" + name }
+// CtxTool is a context-mode MCP tool's permission name.
+func CtxTool(name string) string { return "mcp__plugin_context-mode_context-mode__" + name }
 
-// ctxTools are context-mode's tools for worker and validator. Its hooks
-// steer commands to ctx_execute, so without it neither could run a test. It
-// runs code, so csm checks with git that the validator left files alone.
-var ctxTools = []string{ctxTool("ctx_search"), ctxTool("ctx_index"), ctxTool("ctx_stats"),
-	ctxTool("ctx_execute"), ctxTool("ctx_execute_file"), ctxTool("ctx_batch_execute")}
+// ctxRead lets worker and validator search what context-mode indexed.
+// ctxRun runs code (where context-mode's savings come from): the worker gets
+// it, the validator only when the user allows it with --permitir, since it
+// is code execution with no isolation. The validator runs tests through Bash
+// instead, where --permitir rules apply; csm still checks with git that it
+// left the files alone.
+var (
+	ctxRead = []string{CtxTool("ctx_search"), CtxTool("ctx_index"), CtxTool("ctx_stats")}
+	ctxRun  = []string{CtxTool("ctx_execute"), CtxTool("ctx_execute_file"), CtxTool("ctx_batch_execute")}
+)
 
 // writeTools are denied to the validator, which only reads.
 var writeTools = []string{"Edit", "Write", "NotebookEdit"}
@@ -89,7 +94,7 @@ func fixPrompt(problems []Problem) string {
 
 func validatorPrompt(task, summary, diff string, trees [2]string, git bool) string {
 	return "Você valida uma tarefa feita por outra sessão. Não edite nada.\n" +
-		"Confira se as mudanças cumprem a tarefa e o critério de pronto. Rode os testes que a tarefa citar.\n" +
+		"Confira se as mudanças cumprem a tarefa e o critério de pronto. Rode os testes que a tarefa citar pelo Bash (ctx_execute pode estar bloqueado para você; se estiver, não insista nele).\n" +
 		"Bloqueante é só o que impede a tarefa de estar pronta: erro, critério não cumprido, teste falhando. Estilo e sugestões são menores.\n" +
 		"Responda no formato pedido.\n\n" +
 		"TAREFA:\n" + task + "\n\nRESUMO DO EXECUTOR:\n" + summary + "\n\n" + diffBlock(diff, trees, git)
@@ -98,7 +103,7 @@ func validatorPrompt(task, summary, diff string, trees [2]string, git bool) stri
 // revalidatePrompt checks only the reopened problems, not the whole task again.
 func revalidatePrompt(reopened []Problem, diff string, trees [2]string, git bool) string {
 	return "Você valida a correção feita por outra sessão. Não edite nada.\n" +
-		"Confira só se estes problemas foram resolvidos e se a correção não quebrou o que eles tocam:\n" +
+		"Confira só se estes problemas foram resolvidos e se a correção não quebrou o que eles tocam. Testes, pelo Bash:\n" +
 		listProblems(reopened) + "\nResponda no formato pedido.\n\n" + diffBlock(diff, trees, git)
 }
 
