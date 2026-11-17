@@ -548,6 +548,10 @@ func (a *app) doctor() (int, error) {
 		report(st != claudejson.CMAbsent, n+": context-mode "+cmLabel(how, st))
 		missing = missing || st == claudejson.CMAbsent
 	}
+	if !missing {
+		out, _ := exec.Command("node", "--version").Output()
+		report(nodeVersionOK(string(out)), "node "+strings.TrimSpace(string(out))+" para o context-mode (precisa 24.15 ou mais novo; abaixo disso ele só sobe o ctx_doctor)")
+	}
 	if missing {
 		fmt.Fprintf(a.out, "       o csm delegar precisa do context-mode. Instale uma vez na conta principal (vale para todas):\n%s\n       Instalou como MCP? Rode csm sync para copiar para as outras contas.\n", installLines("         "))
 	}

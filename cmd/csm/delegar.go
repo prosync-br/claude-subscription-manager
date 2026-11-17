@@ -62,7 +62,7 @@ func parseDelegar(args []string) (delegarCmd, error) {
 			c.opts.Paths = splitList(v)
 		case "--permitir":
 			v, ok = next()
-			c.opts.Allow = append(c.opts.Allow, v)
+			c.opts.Allow = append(c.opts.Allow, allowRule(v)...)
 		case "--conta":
 			c.opts.Account, ok = next()
 		case "--rodadas":
@@ -112,6 +112,25 @@ func parseDelegar(args []string) (delegarCmd, error) {
 		return c, bad
 	}
 	return c, nil
+}
+
+// allowRule turns an exact Bash rule into that command with or without
+// arguments: "Bash(sh test.sh)" alone misses "sh test.sh -v".
+func allowRule(r string) []string {
+	if strings.HasPrefix(r, "Bash(") && strings.HasSuffix(r, ")") && !strings.HasSuffix(r, "*)") {
+		return []string{r, strings.TrimSuffix(r, ")") + " *)"}
+	}
+	return []string{r}
+}
+
+// nodeVersionOK reports node --version output at least 24.15, which
+// context-mode 2.2 needs; below it only ctx_doctor comes up.
+func nodeVersionOK(out string) bool {
+	var major, minor int
+	if _, err := fmt.Sscanf(strings.TrimSpace(out), "v%d.%d", &major, &minor); err != nil {
+		return false
+	}
+	return major > 24 || (major == 24 && minor >= 15)
 }
 
 func splitList(s string) []string {
@@ -243,6 +262,11 @@ func (a *app) delegarStart(store runs.Store, c delegarCmd) (int, error) {
 		fmt.Fprintln(a.errw, "csm: aviso: não consegui ler a configuração de plugins/MCP; seguindo sem checar o context-mode.")
 	}
 	c.opts.ContextMode = st == claudejson.CMPresent
+	if c.opts.ContextMode {
+		if out, _ := exec.Command("node", "--version").Output(); !nodeVersionOK(string(out)) {
+			fmt.Fprintf(a.errw, "csm: aviso: node %s é antigo para o context-mode (precisa 24.15+); sem ele os executores gastam mais. Veja csm doctor.\n", strings.TrimSpace(string(out)))
+		}
+	}
 	if required {
 		for _, n := range a.reg.All() {
 			if _, s := claudejson.ContextMode(a.p.PrimaryDir(), a.p.ConfigJSON(n, a.reg.IsPrimary(n)), cwd); s == claudejson.CMAbsent {

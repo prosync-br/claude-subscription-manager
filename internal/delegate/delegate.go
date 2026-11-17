@@ -158,10 +158,14 @@ func Run(d Deps, origin, task string, o Options) Report {
 			if err != nil {
 				return j.fail(err)
 			}
-			if !v.Approved && len(blocking(v.Problems)) == 0 {
-				v.Problems = append(v.Problems, Problem{Blocking: true, Where: "-", What: "o validador reprovou sem apontar o problema"})
-			}
 			problems = append(problems, v.Problems...)
+			if !v.Approved && len(blocking(problems)) == 0 {
+				// Nothing to hand back to the worker: stop instead of spending rounds.
+				j.rep.Problems = problems
+				j.note("o validador reprovou sem apontar problema bloqueante; confira os problemas acima.")
+				j.rep.Status, j.rep.ExitCode = Rejected, 1
+				return j.rep
+			}
 		}
 		j.rep.Problems = problems
 		reopened = blocking(problems)

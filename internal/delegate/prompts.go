@@ -79,6 +79,7 @@ func workerPrompt(task string, paths []string) string {
 		"- Leia só o que a tarefa aponta; use grep e trechos, não arquivos inteiros.\n" +
 		"- Nunca mostre segredos (.env, tokens, senhas).\n" +
 		"- Rode o teste que a tarefa pedir antes de terminar.\n" +
+		"- Não escreva fora desta pasta (nem em /tmp); arquivo temporário vai aqui dentro e é apagado no fim.\n" +
 		"- Não chame csm delegar.\n\n" +
 		"No fim, responda no formato pedido: feito, resumo (até 5 linhas) e duvidas.\n\n" +
 		"TAREFA:\n" + task

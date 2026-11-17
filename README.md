@@ -118,7 +118,9 @@ contas):
     /plugin marketplace add mksglu/claude-context-mode
     /plugin install context-mode@context-mode
 
-`csm doctor` mostra se cada conta tem. Para rodar sem: `--sem-context-mode`,
+Ele precisa de Node 24.15 ou mais novo: com Node mais antigo só sobe o
+`ctx_doctor`, sem as ferramentas que economizam. `csm doctor` mostra se cada
+conta tem o plugin e se o Node serve. Para rodar sem: `--sem-context-mode`,
 ou `"requireContextMode": false` no `csm.json`. `csm delegar --stats` compara
 o gasto com e sem ele.
 

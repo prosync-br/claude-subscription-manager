@@ -102,10 +102,23 @@ func TestRunRetriesOnWorkerAccount(t *testing.T) {
 func TestRunRejectsAfterRounds(t *testing.T) {
 	f := newFixture(t)
 	f.reply(1, workerOK)
-	f.reply(2, `{"aprovado":false,"problemas":[]}`) // rejected without naming a problem
+	f.reply(2, `{"aprovado":false,"problemas":[{"bloqueante":true,"onde":"a","oque":"b"}]}`)
 	rep := Run(f.deps(), "principal", "x", Options{Rounds: 0})
 	if rep.Status != Rejected || rep.ExitCode != 1 || len(rep.Problems) != 1 || !rep.Problems[0].Blocking {
 		t.Fatalf("%+v", rep)
+	}
+}
+
+// A rejection that names nothing to fix gives the worker nothing to do: stop
+// there instead of spending rounds on it.
+func TestRunStopsWhenValidatorNamesNoProblem(t *testing.T) {
+	f := newFixture(t)
+	f.reply(1, workerOK)
+	f.reply(2, `{"aprovado":false,"problemas":[{"bloqueante":false,"onde":"t","oque":"não consegui rodar o teste"}]}`)
+	rep := Run(f.deps(), "principal", "x", Options{Rounds: 2})
+	if rep.Status != Rejected || rep.ExitCode != 1 || len(f.calls()) != 2 || rep.Rounds != 1 ||
+		!strings.Contains(strings.Join(rep.Notes, " "), "sem apontar problema bloqueante") {
+		t.Fatalf("%+v %d calls", rep, len(f.calls()))
 	}
 }
 

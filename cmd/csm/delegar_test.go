@@ -38,6 +38,11 @@ func TestParseDelegar(t *testing.T) {
 		!reflect.DeepEqual(c.opts.Allow, []string{"Bash(go test *)", "Bash(make *)"}) {
 		t.Fatalf("%+v", c)
 	}
+	// An exact command also allows it with arguments.
+	if c, _ := parseDelegar([]string{"x", "--permitir", "Bash(sh test.sh)", "--permitir", "Read"}); !reflect.DeepEqual(c.opts.Allow,
+		[]string{"Bash(sh test.sh)", "Bash(sh test.sh *)", "Read"}) {
+		t.Fatalf("%+v", c)
+	}
 	if c, _ := parseDelegar([]string{"x"}); c.opts.Rounds != 2 || c.opts.ValidatorModel != "sonnet" {
 		t.Fatalf("defaults %+v", c.opts)
 	}
@@ -47,6 +52,15 @@ func TestParseDelegar(t *testing.T) {
 	for _, bad := range [][]string{nil, {"a", "b"}, {"--rodadas", "x", "t"}, {"--pastas"}, {"--lista", "t"}, {"t", "-"}, {"--xx", "t"}} {
 		if _, err := parseDelegar(bad); err == nil {
 			t.Errorf("%q should fail", bad)
+		}
+	}
+}
+
+func TestNodeVersionOK(t *testing.T) {
+	cases := map[string]bool{"v24.15.0\n": true, "v25.1.0": true, "v24.14.9": false, "v23.11.1": false, "lixo": false}
+	for in, want := range cases {
+		if got := nodeVersionOK(in); got != want {
+			t.Errorf("%q: %v", in, got)
 		}
 	}
 }

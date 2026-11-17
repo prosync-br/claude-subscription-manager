@@ -32,6 +32,12 @@ func TestWorkerPromptScope(t *testing.T) {
 	}
 }
 
+func TestWorkerPromptKeepsFilesInFolder(t *testing.T) {
+	if p := workerPrompt("x", nil); !strings.Contains(p, "nem em /tmp") {
+		t.Fatalf("%q", p)
+	}
+}
+
 func TestDiffBlock(t *testing.T) {
 	trees := [2]string{"aaa", "bbb"}
 	if got := diffBlock("", trees, false); !strings.Contains(got, "Sem diff") {
