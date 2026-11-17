@@ -32,8 +32,13 @@ Uso:
   csm status [--refresh]      uso de cada conta (5h / 7 dias)
   csm refresh [nome...]       atualiza o uso (roda /usage sozinho, não gasta limite)
   csm use <nome> [args]       abre o Claude nessa conta (com rodízio ou não)
-  csm run [args]              abre na conta do rodízio cujo limite semanal vence
-                              antes e, ao bater o limite, continua sozinho na próxima
+  csm run [--balancear|--rodizio] [args]
+                              abre na conta escolhida pelo modo e, ao bater o
+                              limite, continua sozinho na próxima
+  csm modo [rodizio|balancear] mostra ou muda como o csm escolhe a conta
+  csm delegar "<tarefa>" [--pastas a,b] ...
+                              roda a tarefa noutra conta e valida em outra
+                              (csm delegar --lista | --aguardar | --stats)
   csm rodizio <nome> [on|off] mostra ou muda se a conta entra no rodízio
 
   args vão para o Claude (ex.: --continue, --model opus).
@@ -89,6 +94,10 @@ func run(args []string) int {
 		code, err = a.runAuto(rest)
 	case "rodizio":
 		code, err = a.rotation(rest)
+	case "modo":
+		code, err = a.mode(rest)
+	case "delegar":
+		code, err = a.delegar(rest)
 	case "sync":
 		code, err = a.sync()
 	case "doctor":
@@ -337,7 +346,16 @@ func (a *app) status(args []string) (int, error) {
 			Usage:      usage.Read(a.p.ConfigJSON(n, prim)),
 		})
 	}
-	writeStatus(a.out, rows, time.Now(), a.reg.WarnThreshold)
+	now := time.Now()
+	writeStatus(a.out, rows, now, a.reg.WarnThreshold)
+	var cands []usage.Candidate
+	for _, r := range rows {
+		if !r.NoRotation {
+			cands = append(cands, usage.Candidate{Name: r.Name, Usage: r.Usage})
+		}
+	}
+	fmt.Fprintln(a.out)
+	fmt.Fprintln(a.out, modeLine(a.reg, cands, now))
 	return 0, nil
 }
 
@@ -409,7 +427,67 @@ func (a *app) use(args []string) (int, error) {
 }
 
 func (a *app) runAuto(args []string) (int, error) {
-	return a.runner().Auto(claudeArgs(args))
+	mode, rest := runMode(args)
+	rn := a.runner()
+	rn.Mode = mode
+	return rn.Auto(claudeArgs(rest))
+}
+
+// runMode takes csm run's own --balancear/--rodizio out of the Claude args.
+func runMode(args []string) (mode string, rest []string) {
+	for _, x := range args {
+		switch x {
+		case "--balancear":
+			mode = registry.ModeBalance
+		case "--rodizio":
+			mode = registry.ModeRotation
+		default:
+			rest = append(rest, x)
+		}
+	}
+	return mode, rest
+}
+
+// mode shows or sets how csm picks accounts by default.
+func (a *app) mode(args []string) (int, error) {
+	const help = "uso: csm modo [rodizio|balancear]"
+	switch len(args) {
+	case 0:
+	case 1:
+		if registry.ValidMode(args[0]) != nil {
+			return 2, errors.New(help)
+		}
+		a.reg.Mode = args[0]
+		if err := registry.Save(a.p.Registry(), a.reg); err != nil {
+			return 1, err
+		}
+	default:
+		return 2, errors.New(help)
+	}
+	fmt.Fprintf(a.out, "modo: %s\n", a.reg.ModeOrDefault())
+	return 0, nil
+}
+
+// modeLine names the mode and the order csm would open accounts in now.
+func modeLine(reg registry.Registry, cands []usage.Candidate, now time.Time) string {
+	var order []usage.Candidate
+	if reg.ModeOrDefault() == registry.ModeBalance {
+		order = usage.Balance(cands, nil, reg.WarnThreshold, now)
+	} else {
+		for _, c := range usage.Rank(cands, now) {
+			if c.Usage.Known && c.Usage.Effective(now) < reg.WarnThreshold {
+				order = append(order, c)
+			}
+		}
+	}
+	names := []string{}
+	for _, c := range order {
+		names = append(names, c.Name)
+	}
+	if len(names) == 0 {
+		names = []string{"nenhuma conta disponível"}
+	}
+	return fmt.Sprintf("Modo: %s. Ordem agora: %s", reg.ModeOrDefault(), strings.Join(names, ", "))
 }
 
 func (a *app) sync() (int, error) {
@@ -462,6 +540,20 @@ func (a *app) doctor() (int, error) {
 			}
 			report(len(b) == 0, msg)
 		}
+	}
+	cwd, _ := os.Getwd()
+	missing := false
+	for _, n := range a.reg.All() {
+		how, st := claudejson.ContextMode(a.p.PrimaryDir(), a.p.ConfigJSON(n, a.reg.IsPrimary(n)), cwd)
+		report(st != claudejson.CMAbsent, n+": context-mode "+cmLabel(how, st))
+		missing = missing || st == claudejson.CMAbsent
+	}
+	if !missing {
+		out, _ := exec.Command("node", "--version").Output()
+		report(nodeVersionOK(string(out)), "node "+strings.TrimSpace(string(out))+" para o context-mode (precisa 24.15 ou mais novo; abaixo disso ele só sobe o ctx_doctor)")
+	}
+	if missing {
+		fmt.Fprintf(a.out, "       o csm delegar precisa do context-mode. Instale uma vez na conta principal (vale para todas):\n%s\n       Instalou como MCP? Rode csm sync para copiar para as outras contas.\n", installLines("         "))
 	}
 	if problems > 0 {
 		return 1, nil

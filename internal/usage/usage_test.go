@@ -147,3 +147,72 @@ func TestNextSkipsSoonestWhenAtLimit(t *testing.T) {
 		t.Fatalf("got %v %v", n.Name, ok)
 	}
 }
+
+// both is an account with a 5h and a weekly window ("" = no weekly date).
+func both(name string, five, seven float64, weeklyReset string) Candidate {
+	c := weekly(name, seven, weeklyReset)
+	c.Usage.FiveHour = Window{Pct: five}
+	return c
+}
+
+func balanceNames(c []Candidate, exclude []string, max float64, now time.Time) []string {
+	var out []string
+	for _, x := range Balance(c, exclude, max, now) {
+		out = append(out, x.Name)
+	}
+	return out
+}
+
+func TestBalanceFavorsTokensAboutToExpire(t *testing.T) {
+	now := mustTime("2026-11-06T12:00:00Z")
+	c := []Candidate{
+		both("longe", 0, 20, "2026-11-12T12:00:00Z"), // 80% left in 144h ≈ 0.56/h
+		both("perto", 0, 50, "2026-11-07T12:00:00Z"), // 50% left in 24h ≈ 2.08/h
+	}
+	if got := balanceNames(c, nil, 95, now); !reflect.DeepEqual(got, []string{"perto", "longe"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestBalanceFullFiveHourWindowLowersScore(t *testing.T) {
+	now := mustTime("2026-11-06T12:00:00Z")
+	c := []Candidate{
+		both("longe", 0, 20, "2026-11-12T12:00:00Z"),  // 0.56
+		both("perto", 90, 50, "2026-11-07T12:00:00Z"), // 2.08 * 0.1 ≈ 0.21
+	}
+	if got := balanceNames(c, nil, 95, now); !reflect.DeepEqual(got, []string{"longe", "perto"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestBalanceSkipsFullExcludedAndUnknown(t *testing.T) {
+	now := mustTime("2026-11-06T12:00:00Z")
+	c := []Candidate{
+		both("cheia", 96, 10, "2026-11-07T12:00:00Z"),
+		both("fora", 0, 10, "2026-11-07T12:00:00Z"),
+		{Name: "semdado"},
+		both("ok", 0, 10, "2026-11-12T12:00:00Z"),
+	}
+	if got := balanceNames(c, []string{"fora"}, 95, now); !reflect.DeepEqual(got, []string{"ok"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestBalanceWithoutWeeklyDateCountsAWeek(t *testing.T) {
+	now := mustTime("2026-11-06T12:00:00Z")
+	c := []Candidate{
+		both("semdata", 0, 0, ""),                      // 100% over 168h ≈ 0.595
+		both("comdata", 0, 10, "2026-11-12T12:00:00Z"), // 90% over 144h = 0.625
+	}
+	if got := balanceNames(c, nil, 95, now); !reflect.DeepEqual(got, []string{"comdata", "semdata"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestBalanceTieKeepsInputOrder(t *testing.T) {
+	now := mustTime("2026-11-06T12:00:00Z")
+	c := []Candidate{both("a", 0, 0, ""), both("b", 0, 0, "")}
+	if got := balanceNames(c, nil, 95, now); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Fatalf("got %v", got)
+	}
+}

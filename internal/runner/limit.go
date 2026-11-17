@@ -92,11 +92,11 @@ const tailSize = 1 << 20
 type entry struct {
 	Type      string          `json:"type"`
 	Timestamp string          `json:"timestamp"`
-	IsMeta  bool            `json:"isMeta"`
-	Subtype string          `json:"subtype"`
-	Content json.RawMessage `json:"content"`
-	Error   string          `json:"error"`
-	Message struct {
+	IsMeta    bool            `json:"isMeta"`
+	Subtype   string          `json:"subtype"`
+	Content   json.RawMessage `json:"content"`
+	Error     string          `json:"error"`
+	Message   struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 }
@@ -220,14 +220,14 @@ func hasSettings(args []string) bool {
 	})
 }
 
-// continueArgs resumes the session on the next account and sends limitPrompt.
+// continueArgs resumes the session on the next account and sends prompt.
 // An unknown session opens the picker, where there is nothing to send it to.
-func continueArgs(projDir, id string, rest []string) []string {
+func continueArgs(projDir, id string, rest []string, prompt string) []string {
 	args := session.NextArgs(projDir, id, rest)
 	if id == "" {
 		return args
 	}
-	return slices.Insert(args, 2, limitPrompt)
+	return slices.Insert(args, 2, prompt)
 }
 
 func (r Runner) limitPoll() time.Duration {

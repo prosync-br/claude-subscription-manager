@@ -6,6 +6,7 @@ package usage
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"sort"
 	"time"
 )
@@ -159,4 +160,38 @@ func SoonestReset(c []Candidate, threshold float64, now time.Time) (string, time
 		}
 	}
 	return name, best, !best.IsZero()
+}
+
+// Score is how urgently the account should take work: weekly percent left per
+// hour until the weekly reset (no date → a full week), scaled by the room left
+// in the 5h window, so tokens about to expire go first without draining one
+// account's window.
+func (u Usage) Score(now time.Time) float64 {
+	hours := 168.0
+	if t, ok := u.weeklyDeadline(now); ok {
+		hours = max(1, t.Sub(now).Hours())
+	}
+	urgency := (100 - u.SevenDay.At(now)) / hours
+	room := (100 - u.FiveHour.At(now)) / 100
+	return urgency * room
+}
+
+// Balance lists the accounts that may take work, highest Score first: known
+// usage, below maxPct, not in exclude. Ties go to lower usage, then input order.
+func Balance(c []Candidate, exclude []string, maxPct float64, now time.Time) []Candidate {
+	var out []Candidate
+	for _, cand := range c {
+		if !cand.Usage.Known || slices.Contains(exclude, cand.Name) || cand.Usage.Effective(now) >= maxPct {
+			continue
+		}
+		out = append(out, cand)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		si, sj := out[i].Usage.Score(now), out[j].Usage.Score(now)
+		if si != sj {
+			return si > sj
+		}
+		return out[i].Usage.Effective(now) < out[j].Usage.Effective(now)
+	})
+	return out
 }

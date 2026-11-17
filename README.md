@@ -24,6 +24,11 @@ csm refresh           # atualiza o uso de todas as contas (não gasta limite)
 csm run               # abre na conta do rodízio que vence antes; troca sozinho no limite
 csm use conta2        # abre direto numa conta, com rodízio ou não
 csm rodizio adm off   # tira a conta do rodízio (on devolve; sem valor mostra)
+csm modo balancear    # padrão: espalha o uso pela urgência (rodizio volta ao antigo)
+csm run --balancear   # só nesta execução
+csm delegar "corrija o teste X em src/a.go:40; rode go test ./src/" --pastas src --permitir "Bash(go test *)"
+csm delegar --lista   # delegações desta pasta (--aguardar <id>, --relatorio <id>, --cancelar <id>)
+csm delegar --stats   # tokens e custo por delegação, com e sem context-mode
 csm remove conta2     # remove o perfil e o login dele
 csm sync              # recria links e copia MCP servers do principal
 csm doctor            # diagnóstico
@@ -52,6 +57,76 @@ ao trocar; uma conversa aberta não muda de conta sozinha.
 
 Sem nenhuma conta disponível, o `csm` mostra qual volta primeiro e quando. Nesse
 caso o `csm run` não abre o Claude; `csm use <nome>` abre mesmo assim.
+
+### Modo balancear
+
+Em vez de usar uma conta até o limite, o `csm run` abre na conta com maior
+urgência: quanto do limite semanal sobra por hora até o reset, vezes a folga
+da janela de 5h. Uma conta que vence amanhã com 50% livre vai antes de uma que
+vence em 6 dias; uma conta com a janela de 5h quase cheia cede a vez.
+
+- `csm modo balancear` vira o padrão; `csm modo rodizio` volta ao rodízio.
+- `csm run --balancear` / `--rodizio` vale só para aquela execução.
+- `csm status` mostra o modo e a ordem em que as contas seriam abertas agora.
+- O balanceamento escolhe a conta ao abrir e ao trocar no limite. Ele nunca
+  troca uma conversa aberta só para balancear: o cache de prompt é por conta,
+  e a conta nova teria de reler o contexto inteiro.
+
+### Delegar tarefas
+
+Dentro de uma sessão aberta pelo `csm run`, o Claude sabe que pode rodar
+`csm delegar`: um executor noutra conta (a de maior urgência, com folga na
+janela de 5h) faz uma tarefa fechada nesta pasta, e outra conta valida, só
+lendo. A conversa principal recebe um relatório curto e nunca é relida noutra
+conta.
+
+- **Brief curto:** o que fazer, `arquivo:linha`, critério de pronto e o teste a
+  rodar. O executor começa do zero, sem o contexto da conversa.
+- **`--pastas a,b`:** o que a tarefa pode mexer. Tarefas com pastas diferentes
+  rodam em paralelo; quem pede uma pasta ocupada espera. Mudança fora delas é
+  reprovada pelo próprio `csm`, sem gastar modelo (inclui mudança sua feita
+  durante a delegação).
+- **Validação:** reprovou, volta para o mesmo executor, na mesma conta (o
+  cache dele ainda vale), até `--rodadas` (padrão 2). O validador usa
+  `--model-validador` (padrão `sonnet`).
+- **Git protegido:** executor e validador não podem rodar `stash`, `checkout`,
+  `reset`, `add`, `commit` e parecidos. A foto antes/depois usa um índice
+  temporário: seu índice, branch e stash ficam como estavam. O `csm` nunca
+  commita.
+- **Comandos liberados:** no `-p` ninguém responde pedido de permissão, então
+  executor e validador só rodam o que estiver liberado. Leitura (`cat`, `ls`,
+  `grep`, `git diff/status/show/log`…) já vem liberada; testes e build você
+  libera com `--permitir "Bash(go test *)"` (repita para cada comando), além das
+  regras `allow` do seu `settings.json`.
+- **context-mode:** o executor roda comandos pelo `ctx_execute` (é dali que
+  vem a economia; é execução de código como o Bash, sem isolamento). O
+  validador roda os testes pelo Bash; `--permitir ctx_execute` libera o
+  `ctx_execute` para ele também.
+- **`--dsp`:** vale só para o executor, e só se pedido. O validador sempre
+  roda com as permissões normais e não pode editar arquivos; como ele roda
+  testes, o `csm` confere pelo git que ele não mudou nada (se mudou, reprova).
+- **Conta sem rodízio:** a delegação roda só nela; o contexto não sai.
+- **Sobrevive à troca de conta:** a delegação roda num processo separado. Se a
+  conta da conversa bater o limite, o `csm` troca de conta e avisa a conversa
+  das delegações pendentes. Relatórios ficam em
+  `~/.claude-profiles/.delegar/runs/` por 7 dias depois de entregues.
+
+### context-mode (obrigatório no delegar)
+
+O [context-mode](https://glama.ai/mcp/servers/mksglu/claude-context-mode)
+guarda saídas grandes de ferramentas (testes, logs, builds) fora do contexto.
+Sem ele os executores ficam caros, então o `csm delegar` recusa rodar sem ele.
+Instale uma vez na conta principal (os plugins são compartilhados entre as
+contas):
+
+    /plugin marketplace add mksglu/claude-context-mode
+    /plugin install context-mode@context-mode
+
+Ele precisa de Node 24.15 ou mais novo: com Node mais antigo só sobe o
+`ctx_doctor`, sem as ferramentas que economizam. `csm doctor` mostra se cada
+conta tem o plugin e se o Node serve. Para rodar sem: `--sem-context-mode`,
+ou `"requireContextMode": false` no `csm.json`. `csm delegar --stats` compara
+o gasto com e sem ele.
 
 ### Troca automática
 

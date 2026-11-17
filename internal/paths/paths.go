@@ -16,12 +16,14 @@ func FromEnv() (Paths, error) {
 	return Paths{Home: h}, nil
 }
 
-func (p Paths) PrimaryDir() string             { return filepath.Join(p.Home, ".claude") }
-func (p Paths) PrimaryJSON() string            { return filepath.Join(p.Home, ".claude.json") }
-func (p Paths) ProfilesRoot() string           { return filepath.Join(p.Home, ".claude-profiles") }
-func (p Paths) Registry() string               { return filepath.Join(p.ProfilesRoot(), "csm.json") }
-func (p Paths) ProfileDir(name string) string  { return filepath.Join(p.ProfilesRoot(), name) }
-func (p Paths) ProfileJSON(name string) string { return filepath.Join(p.ProfileDir(name), ".claude.json") }
+func (p Paths) PrimaryDir() string            { return filepath.Join(p.Home, ".claude") }
+func (p Paths) PrimaryJSON() string           { return filepath.Join(p.Home, ".claude.json") }
+func (p Paths) ProfilesRoot() string          { return filepath.Join(p.Home, ".claude-profiles") }
+func (p Paths) Registry() string              { return filepath.Join(p.ProfilesRoot(), "csm.json") }
+func (p Paths) ProfileDir(name string) string { return filepath.Join(p.ProfilesRoot(), name) }
+func (p Paths) ProfileJSON(name string) string {
+	return filepath.Join(p.ProfileDir(name), ".claude.json")
+}
 
 // RefreshDir is the neutral working dir used for background /usage refreshes
 // (a dot name, so it can never collide with a profile name).
@@ -46,3 +48,9 @@ func (p Paths) ConfigJSON(name string, primary bool) string {
 	}
 	return p.ProfileJSON(name)
 }
+
+// DelegarDir holds csm delegar's runs, claims and stats (a dot name, so it
+// can never collide with a profile name).
+func (p Paths) DelegarDir() string { return filepath.Join(p.ProfilesRoot(), ".delegar") }
+func (p Paths) RunsDir() string    { return filepath.Join(p.DelegarDir(), "runs") }
+func (p Paths) StatsPath() string  { return filepath.Join(p.DelegarDir(), "stats.jsonl") }
