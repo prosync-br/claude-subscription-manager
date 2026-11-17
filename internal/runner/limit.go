@@ -92,11 +92,11 @@ const tailSize = 1 << 20
 type entry struct {
 	Type      string          `json:"type"`
 	Timestamp string          `json:"timestamp"`
-	IsMeta  bool            `json:"isMeta"`
-	Subtype string          `json:"subtype"`
-	Content json.RawMessage `json:"content"`
-	Error   string          `json:"error"`
-	Message struct {
+	IsMeta    bool            `json:"isMeta"`
+	Subtype   string          `json:"subtype"`
+	Content   json.RawMessage `json:"content"`
+	Error     string          `json:"error"`
+	Message   struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 }

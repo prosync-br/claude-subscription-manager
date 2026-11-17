@@ -1017,7 +1017,7 @@ func TestLimitSwitchInBalanceUsesScore(t *testing.T) {
 	r, log := newTestRunner(t)
 	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
 	writeFile(t, r.P.ProfileJSON("conta2"), fiveAndWeeklyJSON(80, 50, 24*time.Hour)) // 0.42
-	addProfile(t, &r, "conta3", true, fiveAndWeeklyJSON(0, 0, 144*time.Hour))       // 0.69
+	addProfile(t, &r, "conta3", true, fiveAndWeeklyJSON(0, 0, 144*time.Hour))        // 0.69
 	r.Mode = registry.ModeBalance
 	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
 	r.Prompt = noPrompt(t)
