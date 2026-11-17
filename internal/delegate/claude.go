@@ -56,9 +56,11 @@ type caller struct {
 }
 
 // call runs one headless turn. The prompt goes right after -p and the
-// variadic --disallowedTools last, so neither swallows the other. The limit
-// hook csm run uses tells a turn that ended on the limit.
-func (c caller) call(account, prompt string, flags, disallowed []string) (callResult, error) {
+// variadic --allowedTools/--disallowedTools last, so they swallow nothing.
+// In -p mode nobody can answer a permission prompt, so whatever is not in
+// allowed (or the user's own allow rules) is refused. The limit hook csm run
+// uses tells a turn that ended on the limit.
+func (c caller) call(account, prompt string, flags, allowed, disallowed []string) (callResult, error) {
 	if err := os.MkdirAll(c.MarkerDir, 0o700); err != nil {
 		return callResult{}, err
 	}
@@ -70,6 +72,9 @@ func (c caller) call(account, prompt string, flags, disallowed []string) (callRe
 	}
 	args := append([]string{"-p", prompt}, flags...)
 	args = append(args, "--output-format", "json", "--settings", settings)
+	if len(allowed) > 0 {
+		args = append(append(args, "--allowedTools"), allowed...)
+	}
 	if len(disallowed) > 0 {
 		args = append(append(args, "--disallowedTools"), disallowed...)
 	}

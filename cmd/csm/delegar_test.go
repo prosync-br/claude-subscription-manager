@@ -28,12 +28,14 @@ func TestMain(m *testing.M) {
 
 func TestParseDelegar(t *testing.T) {
 	c, err := parseDelegar([]string{"faça", "--pastas", "a, b/", "--conta", "c2", "--rodadas", "1", "--model", "opus",
-		"--model-validador", "haiku", "--dsp", "--sem-validar", "--sem-context-mode"})
+		"--model-validador", "haiku", "--dsp", "--sem-validar", "--sem-context-mode",
+		"--permitir", "Bash(go test *)", "--permitir", "Bash(make *)"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.task != "faça" || !reflect.DeepEqual(c.opts.Paths, []string{"a", "b/"}) || c.opts.Account != "c2" || c.opts.Rounds != 1 ||
-		c.opts.Model != "opus" || c.opts.ValidatorModel != "haiku" || !c.opts.DSP || !c.opts.NoValidate || !c.noCM {
+		c.opts.Model != "opus" || c.opts.ValidatorModel != "haiku" || !c.opts.DSP || !c.opts.NoValidate || !c.noCM ||
+		!reflect.DeepEqual(c.opts.Allow, []string{"Bash(go test *)", "Bash(make *)"}) {
 		t.Fatalf("%+v", c)
 	}
 	if c, _ := parseDelegar([]string{"x"}); c.opts.Rounds != 2 || c.opts.ValidatorModel != "sonnet" {

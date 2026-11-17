@@ -38,7 +38,14 @@ var gitRules = func() []string {
 	return out
 }()
 
-var readOnlyTools = []string{"Edit", "Write", "NotebookEdit"}
+// writeTools are denied to the validator, which only reads.
+var writeTools = []string{"Edit", "Write", "NotebookEdit"}
+
+// readTools are allowed to worker and validator: reading files and the state
+// of the repo. Test and build commands come from --permitir.
+var readTools = []string{"Read", "Grep", "Glob",
+	"Bash(git diff *)", "Bash(git status *)", "Bash(git show *)", "Bash(git log *)",
+	"Bash(cat *)", "Bash(ls *)", "Bash(grep *)", "Bash(head *)", "Bash(tail *)", "Bash(wc *)"}
 
 // maxDiff bounds the diff sent to the validator.
 const maxDiff = 60000

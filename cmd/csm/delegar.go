@@ -20,8 +20,8 @@ import (
 	"claude-subscription-manager/internal/session"
 )
 
-const delegarHelp = `uso: csm delegar "<tarefa>" | --arquivo <f> | -   [--pastas a,b] [--conta X] [--rodadas N]
-         [--model M] [--model-validador M] [--dsp] [--sem-validar] [--sem-context-mode]
+const delegarHelp = `uso: csm delegar "<tarefa>" | --arquivo <f> | -   [--pastas a,b] [--permitir "Bash(go test *)"]...
+         [--conta X] [--rodadas N] [--model M] [--model-validador M] [--dsp] [--sem-validar] [--sem-context-mode]
      csm delegar --aguardar <id> | --relatorio <id> | --lista | --cancelar <id> | --stats`
 
 var contextModeInstall = []string{
@@ -60,6 +60,9 @@ func parseDelegar(args []string) (delegarCmd, error) {
 		case "--pastas":
 			v, ok = next()
 			c.opts.Paths = splitList(v)
+		case "--permitir":
+			v, ok = next()
+			c.opts.Allow = append(c.opts.Allow, v)
 		case "--conta":
 			c.opts.Account, ok = next()
 		case "--rodadas":

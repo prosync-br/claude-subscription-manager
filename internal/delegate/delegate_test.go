@@ -57,6 +57,18 @@ func TestRunPassesDSPToWorkerOnly(t *testing.T) {
 	}
 }
 
+func TestRunAllowsReadOnlyAndUserCommands(t *testing.T) {
+	f := newFixture(t)
+	f.reply(1, workerOK)
+	f.reply(2, approve)
+	Run(f.deps(), "principal", "x", Options{Rounds: 2, Allow: []string{"Bash(go test *)"}})
+	for i, c := range f.calls() {
+		if !strings.Contains(c, "--allowedTools Read Grep Glob Bash(git diff *)") || !strings.Contains(c, "Bash(go test *) --disallowedTools") {
+			t.Fatalf("call %d: %q", i, c)
+		}
+	}
+}
+
 func TestRunRetriesOnWorkerAccount(t *testing.T) {
 	f := newFixture(t)
 	f.script(1, `echo errado > b.txt`)

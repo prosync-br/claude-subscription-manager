@@ -10,7 +10,7 @@ func TestCallParsesStructuredOutputAndOrdersArgs(t *testing.T) {
 	f := newFixture(t)
 	f.reply(1, workerOK)
 	c := caller{Bin: f.bin, Dir: f.repo, MarkerDir: f.r.P.LimitDir(), Env: f.r.Env}
-	res, err := c.call("conta2", "faça", []string{"--session-id", "abc"}, []string{"Edit"})
+	res, err := c.call("conta2", "faça", []string{"--session-id", "abc"}, []string{"Read"}, []string{"Edit"})
 	if err != nil || res.Limited {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -23,7 +23,7 @@ func TestCallParsesStructuredOutputAndOrdersArgs(t *testing.T) {
 	}
 	call := f.calls()[0]
 	if !strings.HasPrefix(call, f.acct("conta2")+"|-p faça --session-id abc --output-format json --settings ") ||
-		!strings.HasSuffix(call, "--disallowedTools Edit") {
+		!strings.HasSuffix(call, "--allowedTools Read --disallowedTools Edit") {
 		t.Fatalf("%q", call)
 	}
 }
@@ -32,7 +32,7 @@ func TestCallReportsLimit(t *testing.T) {
 	f := newFixture(t)
 	f.limit(1)
 	c := caller{Bin: f.bin, Dir: f.repo, MarkerDir: f.r.P.LimitDir(), Env: f.r.Env}
-	if res, err := c.call("principal", "faça", nil, nil); err != nil || !res.Limited {
+	if res, err := c.call("principal", "faça", nil, nil, nil); err != nil || !res.Limited {
 		t.Fatalf("%+v %v", res, err)
 	}
 }

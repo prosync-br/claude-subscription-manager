@@ -233,6 +233,15 @@ flow above runs in a detached process, and the report lives in a file.
 Reading and writing `meta.json` goes through write-temp-then-rename (same as
 `registry.Save`), so readers never see half a file.
 
+### Allowed tools
+
+`claude -p` cannot ask for permission, so anything not allowed is refused.
+Worker and validator get `--allowedTools` with read tools (`Read`, `Grep`,
+`Glob`, `cat`, `ls`, `grep`, `head`, `tail`, `wc`, `git diff/status/show/log`)
+plus every `--permitir <rule>` (test and build commands). The user's own
+`allow` rules in `settings.json` still apply. Found in the real end-to-end run:
+without this the validator could not even `cat` a file.
+
 ### Git rules for workers and validator
 
 `--disallowedTools` blocks `git stash`, `checkout`, `switch`, `reset`,

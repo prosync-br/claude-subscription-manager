@@ -26,7 +26,7 @@ csm use conta2        # abre direto numa conta, com rodízio ou não
 csm rodizio adm off   # tira a conta do rodízio (on devolve; sem valor mostra)
 csm modo balancear    # padrão: espalha o uso pela urgência (rodizio volta ao antigo)
 csm run --balancear   # só nesta execução
-csm delegar "corrija o teste X em src/a.go:40; rode go test ./src/" --pastas src
+csm delegar "corrija o teste X em src/a.go:40; rode go test ./src/" --pastas src --permitir "Bash(go test *)"
 csm delegar --lista   # delegações desta pasta (--aguardar <id>, --relatorio <id>, --cancelar <id>)
 csm delegar --stats   # tokens e custo por delegação, com e sem context-mode
 csm remove conta2     # remove o perfil e o login dele
@@ -93,6 +93,11 @@ conta.
   `reset`, `add`, `commit` e parecidos. A foto antes/depois usa um índice
   temporário: seu índice, branch e stash ficam como estavam. O `csm` nunca
   commita.
+- **Comandos liberados:** no `-p` ninguém responde pedido de permissão, então
+  executor e validador só rodam o que estiver liberado. Leitura (`cat`, `ls`,
+  `grep`, `git diff/status/show/log`…) já vem liberada; testes e build você
+  libera com `--permitir "Bash(go test *)"` (repita para cada comando), além das
+  regras `allow` do seu `settings.json`.
 - **`--dsp`:** vale só para o executor, e só se pedido. O validador sempre
   roda com as permissões normais; ele só lê e roda os testes que suas regras
   de permissão já liberam.
