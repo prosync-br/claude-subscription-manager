@@ -46,6 +46,8 @@ type Runner struct {
 	LimitPoll time.Duration
 	// Mode overrides the registry's mode for this run ("" → Reg.ModeOrDefault()).
 	Mode string
+	// Session is the conversation csm drives; exported to Claude as CSM_SESSION.
+	Session string
 }
 
 // RefreshProfile drives Claude Code's /usage for one profile in a pseudo-terminal.
@@ -122,12 +124,16 @@ func (r Runner) refreshStale() {
 func (r Runner) env(name string) []string {
 	var out []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") {
+		if !strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") && !strings.HasPrefix(kv, "CSM_PROFILE=") && !strings.HasPrefix(kv, "CSM_SESSION=") {
 			out = append(out, kv)
 		}
 	}
 	if !r.Reg.IsPrimary(name) {
 		out = append(out, "CLAUDE_CONFIG_DIR="+r.P.ProfileDir(name))
+	}
+	out = append(out, "CSM_PROFILE="+name)
+	if r.Session != "" {
+		out = append(out, "CSM_SESSION="+r.Session)
 	}
 	return out
 }
@@ -209,6 +215,9 @@ func (r Runner) launch(name string, args []string, onLimit *limitHandler) (code 
 			return 1, "", err
 		}
 		args = append([]string{"--settings", settings}, args...)
+		if r.offersDelegation(name, args) {
+			args = append([]string{"--append-system-prompt", orchestratorPrompt}, args...)
+		}
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Env = r.env(name)
@@ -546,10 +555,12 @@ func oneShot(args []string) bool {
 // drive runs the conversation on first and keeps it going across accounts.
 // Only the pool for first is offered: rotating accounts and first itself.
 func (r Runner) drive(first string, plan session.Plan, projDir string) (int, error) {
+	defer r.warnRunning()
 	id, launchArgs := plan.ID, plan.Args
 	current := first
 	hit := map[string]time.Time{}
 	for {
+		r.Session = id
 		limited := false
 		started := time.Now()
 		code, target, err := r.launch(current, launchArgs, &limitHandler{
@@ -577,7 +588,7 @@ func (r Runner) drive(first string, plan session.Plan, projDir string) (int, err
 			fmt.Fprintf(r.Out, "csm: conta %s bateu o limite; continuando em %s.\n", current, target)
 			r.carryTrust(current, target)
 			current = target
-			launchArgs = continueArgs(projDir, id, plan.Rest)
+			launchArgs = continueArgs(projDir, id, plan.Rest, r.resumePrompt(id))
 			continue
 		}
 		now := r.Now()
@@ -605,7 +616,7 @@ func (r Runner) drive(first string, plan session.Plan, projDir string) (int, err
 			fmt.Fprintln(r.Out, "csm: não deu para saber qual conversa era a deste terminal; escolha na lista.")
 		}
 		if limited {
-			launchArgs = continueArgs(projDir, id, plan.Rest)
+			launchArgs = continueArgs(projDir, id, plan.Rest, r.resumePrompt(id))
 		} else {
 			launchArgs = session.NextArgs(projDir, id, plan.Rest)
 		}

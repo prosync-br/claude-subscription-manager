@@ -16,13 +16,15 @@ import (
 
 	"claude-subscription-manager/internal/paths"
 	"claude-subscription-manager/internal/registry"
+	"claude-subscription-manager/internal/runs"
 )
 
 const fakeClaude = `#!/bin/sh
 out=""; settings=""; sid=""; prev=""
 for a in "$@"; do
   if [ "$prev" = "--settings" ]; then settings="$a"; prev=""; continue; fi
-  if [ "$a" = "--settings" ]; then prev="$a"; continue; fi
+  if [ "$prev" = "--append-system-prompt" ]; then printf '%s' "$a" > "$CSM_TEST_LOG.asp"; prev=""; continue; fi
+  if [ "$a" = "--settings" ] || [ "$a" = "--append-system-prompt" ]; then prev="$a"; continue; fi
   out="$out $a"
   if [ "$prev" = "--session-id" ] || [ "$prev" = "--resume" ]; then sid="$a"; mkdir -p "$CSM_TEST_PROJ"; echo x >> "$CSM_TEST_PROJ/$a.jsonl"; fi
   prev="$a"
@@ -1027,5 +1029,117 @@ func TestLimitSwitchInBalanceUsesScore(t *testing.T) {
 	got := readLog(t, log)
 	if len(got) != 2 || !strings.HasPrefix(got[1], r.P.ProfileDir("conta3")+" ") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestEnvExportsProfileAndSession(t *testing.T) {
+	r, _ := newTestRunner(t)
+	t.Setenv("CSM_PROFILE", "velho")
+	t.Setenv("CSM_SESSION", "velha")
+	r.Session = "abc"
+	var prof, sess []string
+	for _, kv := range r.Env("conta2") {
+		if strings.HasPrefix(kv, "CSM_PROFILE=") {
+			prof = append(prof, kv)
+		}
+		if strings.HasPrefix(kv, "CSM_SESSION=") {
+			sess = append(sess, kv)
+		}
+	}
+	if !reflect.DeepEqual(prof, []string{"CSM_PROFILE=conta2"}) || !reflect.DeepEqual(sess, []string{"CSM_SESSION=abc"}) {
+		t.Fatalf("%q %q", prof, sess)
+	}
+	r.Session = ""
+	for _, kv := range r.Env("principal") {
+		if strings.HasPrefix(kv, "CSM_SESSION=") {
+			t.Fatalf("stale session %q", kv)
+		}
+	}
+}
+
+func TestLaunchOffersDelegationWhenItDrives(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(log + ".asp"); err != nil || !strings.Contains(string(b), "csm delegar") {
+		t.Fatalf("%q %v", b, err)
+	}
+}
+
+func TestLaunchKeepsUserSystemPrompt(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	if _, err := r.Auto([]string{"--append-system-prompt", "meu"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(log + ".asp"); string(b) != "meu" {
+		t.Fatalf("%q", b)
+	}
+}
+
+func TestLaunchSkipsDelegationPromptWithOneAccount(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	if err := r.Reg.SetRotation("conta2", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(log + ".asp"); err == nil {
+		t.Fatal("prompt added with a single account")
+	}
+}
+
+func TestLimitSwitchListsPendingDelegations(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	sid := "33333333-3333-4333-8333-333333333333"
+	proj := os.Getenv("CSM_TEST_PROJ")
+	if err := os.MkdirAll(proj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(proj, sid+".jsonl"), "x")
+	st := runs.Store{Dir: r.P.RunsDir()}
+	for _, m := range []runs.Meta{
+		{ID: "d1", Session: sid, State: runs.Done, StartedAt: now},
+		{ID: "d2", Session: sid, State: runs.Running, PID: os.Getpid(), StartedAt: now.Add(time.Minute)},
+		{ID: "d3", Session: "outra", State: runs.Done, StartedAt: now},
+	} {
+		if err := st.Create(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.Auto([]string{"--resume", sid}); err != nil {
+		t.Fatal(err)
+	}
+	got := readLog(t, log)
+	want := r.P.ProfileDir("conta2") + " --resume " + sid + " continue. Delegações desta sessão: d1 pronta → csm delegar --relatorio d1; d2 rodando → csm delegar --aguardar d2 (em background)."
+	if len(got) != 2 || got[1] != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestNormalExitWarnsAboutRunningDelegations(t *testing.T) {
+	r, _ := newTestRunner(t)
+	var out bytes.Buffer
+	r.Out = &out
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	st := runs.Store{Dir: r.P.RunsDir()}
+	if err := st.Create(runs.Meta{ID: "d1", Cwd: r.Cwd, State: runs.Running, PID: os.Getpid(), StartedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "1 delegação(ões) ainda rodando (csm delegar --lista)") {
+		t.Fatalf("%q", out.String())
 	}
 }
