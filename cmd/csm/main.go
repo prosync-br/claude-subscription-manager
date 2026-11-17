@@ -36,6 +36,9 @@ Uso:
                               abre na conta escolhida pelo modo e, ao bater o
                               limite, continua sozinho na próxima
   csm modo [rodizio|balancear] mostra ou muda como o csm escolhe a conta
+  csm delegar "<tarefa>" [--pastas a,b] ...
+                              roda a tarefa noutra conta e valida em outra
+                              (csm delegar --lista | --aguardar | --stats)
   csm rodizio <nome> [on|off] mostra ou muda se a conta entra no rodízio
 
   args vão para o Claude (ex.: --continue, --model opus).
@@ -93,6 +96,8 @@ func run(args []string) int {
 		code, err = a.rotation(rest)
 	case "modo":
 		code, err = a.mode(rest)
+	case "delegar":
+		code, err = a.delegar(rest)
 	case "sync":
 		code, err = a.sync()
 	case "doctor":
@@ -535,6 +540,16 @@ func (a *app) doctor() (int, error) {
 			}
 			report(len(b) == 0, msg)
 		}
+	}
+	cwd, _ := os.Getwd()
+	missing := false
+	for _, n := range a.reg.All() {
+		how, st := claudejson.ContextMode(a.p.PrimaryDir(), a.p.ConfigJSON(n, a.reg.IsPrimary(n)), cwd)
+		report(st != claudejson.CMAbsent, n+": context-mode "+cmLabel(how, st))
+		missing = missing || st == claudejson.CMAbsent
+	}
+	if missing {
+		fmt.Fprintf(a.out, "       o csm delegar precisa do context-mode. Instale uma vez na conta principal (vale para todas):\n%s\n       Instalou como MCP? Rode csm sync para copiar para as outras contas.\n", installLines("         "))
 	}
 	if problems > 0 {
 		return 1, nil
