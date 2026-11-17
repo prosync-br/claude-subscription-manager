@@ -99,8 +99,8 @@ conta.
   libera com `--permitir "Bash(go test *)"` (repita para cada comando), além das
   regras `allow` do seu `settings.json`.
 - **`--dsp`:** vale só para o executor, e só se pedido. O validador sempre
-  roda com as permissões normais; ele só lê e roda os testes que suas regras
-  de permissão já liberam.
+  roda com as permissões normais e não pode editar arquivos; como ele roda
+  testes, o `csm` confere pelo git que ele não mudou nada (se mudou, reprova).
 - **Conta sem rodízio:** a delegação roda só nela; o contexto não sai.
 - **Sobrevive à troca de conta:** a delegação roda num processo separado. Se a
   conta da conversa bater o limite, o `csm` troca de conta e avisa a conversa

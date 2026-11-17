@@ -158,6 +158,12 @@ func Run(d Deps, origin, task string, o Options) Report {
 			if err != nil {
 				return j.fail(err)
 			}
+			if edits := j.validatorEdits(git, ch.trees[1]); len(edits) > 0 {
+				j.rep.Problems = append(problems, edits...)
+				j.note("o validador mudou arquivos; confira antes de usar o resultado.")
+				j.rep.Status, j.rep.ExitCode = Rejected, 1
+				return j.rep
+			}
 			problems = append(problems, v.Problems...)
 			if !v.Approved && len(blocking(problems)) == 0 {
 				// Nothing to hand back to the worker: stop instead of spending rounds.
@@ -245,13 +251,9 @@ func (j *job) brake() float64 {
 	return j.d.R.Reg.Brake()
 }
 
-// allowed is what worker (or validator) may run without asking.
-func (j *job) allowed(worker bool) []string {
-	out := append(slices.Clone(readTools), ctxRead...)
-	if worker {
-		out = append(out, ctxRun...)
-	}
-	return append(out, j.o.Allow...)
+// allowed is what worker and validator may run without asking.
+func (j *job) allowed() []string {
+	return append(append(slices.Clone(readTools), ctxTools...), j.o.Allow...)
 }
 
 func (j *job) pick(maxPct float64, exclude ...string) (string, bool) {
@@ -286,7 +288,7 @@ func (j *job) work(account, sid, prompt string, resume bool, round int) (string,
 			flags = append(flags, "--dangerously-skip-permissions")
 		}
 		fmt.Fprintf(j.d.Log, "csm: executor em %s.\n", account)
-		res, err := j.c.call(account, prompt, flags, j.allowed(true), gitRules)
+		res, err := j.c.call(account, prompt, flags, j.allowed(), gitRules)
 		j.record(account, "executor", round, res)
 		if err != nil {
 			return account, workerOut{}, err
@@ -324,7 +326,7 @@ func (j *job) validate(worker, prompt string, round int) (verdict, error) {
 		// Never --dangerously-skip-permissions here: the validator only reads,
 		// and runs tests only where the user's own allow rules let it.
 		fmt.Fprintf(j.d.Log, "csm: validador em %s.\n", v)
-		res, err := j.c.call(v, prompt, flags, j.allowed(false), append(slices.Clone(writeTools), gitRules...))
+		res, err := j.c.call(v, prompt, flags, j.allowed(), append(slices.Clone(writeTools), gitRules...))
 		j.record(v, "validador", round, res)
 		if err != nil {
 			return verdict{}, err
@@ -378,6 +380,26 @@ func (j *job) changes(git bool, before string) changeSet {
 		}
 	}
 	return cs
+}
+
+// validatorEdits lists files that changed during validation (within this
+// delegation's paths, so other delegations' work doesn't count).
+func (j *job) validatorEdits(git bool, before string) []Problem {
+	if !git || before == "" {
+		return nil
+	}
+	after, err := Tree(j.d.R.Cwd)
+	if err != nil || after == before {
+		return nil
+	}
+	names, _ := Changed(j.d.R.Cwd, before, after)
+	var out []Problem
+	for _, n := range names {
+		if len(j.o.Paths) == 0 || within(n, j.o.Paths) {
+			out = append(out, Problem{Blocking: true, Where: n, What: "alterado pelo validador (ele não deveria editar)"})
+		}
+	}
+	return out
 }
 
 func (j *job) record(account, role string, round int, res callResult) {

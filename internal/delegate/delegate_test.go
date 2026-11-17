@@ -69,9 +69,26 @@ func TestRunAllowsReadOnlyAndUserCommands(t *testing.T) {
 			t.Fatalf("call %d: %q", i, c)
 		}
 	}
-	// Running code through context-mode is the worker's; the validator only reads.
-	if !strings.Contains(calls[0], ctxTool("ctx_execute")) || strings.Contains(calls[1], ctxTool("ctx_execute")) {
-		t.Fatalf("ctx_execute: %q", calls)
+	// context-mode steers commands to ctx_execute, so both need it.
+	for i, c := range calls {
+		if !strings.Contains(c, ctxTool("ctx_execute")) {
+			t.Fatalf("call %d without ctx_execute: %q", i, c)
+		}
+	}
+}
+
+// The validator may run code (tests, ctx_execute), so csm checks with git that
+// it left the files alone.
+func TestRunCatchesValidatorEdits(t *testing.T) {
+	f := newFixture(t)
+	f.script(1, `echo oi > b.txt`)
+	f.reply(1, workerOK)
+	f.script(2, `echo mexi > b.txt`)
+	f.reply(2, approve)
+	rep := Run(f.deps(), "principal", "x", Options{Rounds: 2})
+	if rep.Status != Rejected || rep.ExitCode != 1 || len(f.calls()) != 2 || len(rep.Problems) != 1 ||
+		rep.Problems[0].Where != "b.txt" || !strings.Contains(rep.Problems[0].What, "validador") {
+		t.Fatalf("%+v", rep)
 	}
 }
 
