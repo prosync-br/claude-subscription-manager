@@ -147,9 +147,10 @@ Package `internal/delegate`, with small files by concern: `delegate.go` (flow),
      [--model M] [--dangerously-skip-permissions]
    ```
    Worker schema: `{feito: boolean, resumo: string, duvidas: string[]}`.
-   Limit hit (marker + `hookEvent.limited()`): mark W in `hit`, pick the next
-   account (same `retryAfter` rule as `pickNext`), resume with
-   `--resume <id> continue`. No account left → exit 3 with the soonest reset.
+   Limit hit (marker + `hookEvent.limited()`): W stays out for the rest of
+   this delegation (runs are short, so no `retryAfter` comeback), pick the
+   next account, resume with `--resume <id> continue`. No account left →
+   exit 3 with the soonest reset.
 7. **Snapshot B**, then `git diff A B [-- pastas]` is exactly the worker's
    change. With `--pastas`, csm checks `git diff --name-only A B` itself: any
    path outside them is a blocking problem (no model needed).
@@ -235,8 +236,11 @@ Reading and writing `meta.json` goes through write-temp-then-rename (same as
 `--disallowedTools` blocks `git stash`, `checkout`, `switch`, `reset`,
 `restore`, `clean`, `rebase`, `merge`, `add`, `commit` (the skill's lesson: a
 subagent's `git stash` took the other tracks' uncommitted work). The prompts
-repeat the rule. Exact rule syntax is verified against the installed Claude Code
-in the first task of phase B.
+repeat the rule. Rule syntax (code.claude.com/docs/en/permissions): each
+command gets `Bash(git <cmd>)` and `Bash(git <cmd> *)`. These rules match the
+command text Claude writes, not every way to run git (`git -C . stash` slips
+through), so they are a guard rail, not a security boundary; the prompt
+carries the same rule.
 
 ### Context-mode: required, with an escape
 
@@ -283,8 +287,9 @@ context-mode, and per account. A missing or broken file → empty stats, no erro
 
 ## Testing
 
-TDD, standard library only, existing patterns (`fakeClaude` shell script,
-`t.TempDir()`, injected `Now`).
+TDD, standard library only, existing patterns (`t.TempDir()`, injected
+`Now`). The `claude -p` stand-in shell script lives in `internal/fakeclaude`,
+shared by the `delegate` and `cmd/csm` tests.
 
 - `usage`: `Balance` — urgency wins, low 5h room lowers the score, above
   `maxPct` excluded, `exclude`, no weekly date → 168h, unknown excluded, ties.
