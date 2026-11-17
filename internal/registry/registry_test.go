@@ -158,3 +158,45 @@ func TestRemoveClearsRotationFlag(t *testing.T) {
 		t.Fatalf("got %v", r.NoRotation)
 	}
 }
+
+func TestModeDefaultsAndValidation(t *testing.T) {
+	r := Default()
+	if r.ModeOrDefault() != ModeRotation || r.Brake() != 85 || !r.ContextModeRequired() {
+		t.Fatalf("defaults: %q %v %v", r.ModeOrDefault(), r.Brake(), r.ContextModeRequired())
+	}
+	if err := ValidMode(ModeBalance); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidMode("turbo"); err == nil {
+		t.Fatal("turbo must fail")
+	}
+}
+
+func TestNewFieldsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "csm.json")
+	r := Default()
+	r.Mode = ModeBalance
+	r.BrakePct = 70
+	off := false
+	r.RequireContextMode = &off
+	if err := Save(path, r); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ModeOrDefault() != ModeBalance || got.Brake() != 70 || got.ContextModeRequired() {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestLoadRejectsUnknownMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "csm.json")
+	if err := os.WriteFile(path, []byte(`{"mode":"turbo"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "turbo") {
+		t.Fatalf("err %v", err)
+	}
+}

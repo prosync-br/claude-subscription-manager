@@ -22,6 +22,12 @@ type Registry struct {
 	// NoRotation lists profiles only opened by csm use: csm run never picks
 	// them and no other account switches to them.
 	NoRotation []string `json:"noRotation,omitempty"`
+	// Mode is how csm run picks accounts: ModeRotation (default) or ModeBalance.
+	Mode string `json:"mode,omitempty"`
+	// BrakePct: csm delegar only gives work to accounts whose 5h window is below it.
+	BrakePct float64 `json:"brakePct,omitempty"`
+	// RequireContextMode: csm delegar refuses to run without context-mode (nil → true).
+	RequireContextMode *bool `json:"requireContextMode,omitempty"`
 }
 
 func Default() Registry {
@@ -37,6 +43,37 @@ func ValidName(name string) error {
 	return nil
 }
 
+const (
+	ModeRotation = "rodizio"
+	ModeBalance  = "balancear"
+	defaultBrake = 85
+)
+
+func ValidMode(s string) error {
+	if s != ModeRotation && s != ModeBalance {
+		return fmt.Errorf("modo inválido %q: use %s ou %s", s, ModeRotation, ModeBalance)
+	}
+	return nil
+}
+
+func (r Registry) ModeOrDefault() string {
+	if r.Mode == "" {
+		return ModeRotation
+	}
+	return r.Mode
+}
+
+func (r Registry) Brake() float64 {
+	if r.BrakePct <= 0 {
+		return defaultBrake
+	}
+	return r.BrakePct
+}
+
+func (r Registry) ContextModeRequired() bool {
+	return r.RequireContextMode == nil || *r.RequireContextMode
+}
+
 func Load(path string) (Registry, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -48,6 +85,11 @@ func Load(path string) (Registry, error) {
 	r := Default()
 	if err := json.Unmarshal(b, &r); err != nil {
 		return Registry{}, fmt.Errorf("csm.json inválido: %w", err)
+	}
+	if r.Mode != "" {
+		if err := ValidMode(r.Mode); err != nil {
+			return Registry{}, fmt.Errorf("csm.json inválido: %w", err)
+		}
 	}
 	if r.Profiles == nil {
 		r.Profiles = []string{}
