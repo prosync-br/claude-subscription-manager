@@ -241,8 +241,14 @@ func (j *job) brake() float64 {
 	return j.d.R.Reg.Brake()
 }
 
-// allowed is what worker and validator may run without asking.
-func (j *job) allowed() []string { return append(slices.Clone(readTools), j.o.Allow...) }
+// allowed is what worker (or validator) may run without asking.
+func (j *job) allowed(worker bool) []string {
+	out := append(slices.Clone(readTools), ctxRead...)
+	if worker {
+		out = append(out, ctxRun...)
+	}
+	return append(out, j.o.Allow...)
+}
 
 func (j *job) pick(maxPct float64, exclude ...string) (string, bool) {
 	b := usage.Balance(j.cands, append(exclude, j.limited...), maxPct, j.d.R.Now())
@@ -276,7 +282,7 @@ func (j *job) work(account, sid, prompt string, resume bool, round int) (string,
 			flags = append(flags, "--dangerously-skip-permissions")
 		}
 		fmt.Fprintf(j.d.Log, "csm: executor em %s.\n", account)
-		res, err := j.c.call(account, prompt, flags, j.allowed(), gitRules)
+		res, err := j.c.call(account, prompt, flags, j.allowed(true), gitRules)
 		j.record(account, "executor", round, res)
 		if err != nil {
 			return account, workerOut{}, err
@@ -314,7 +320,7 @@ func (j *job) validate(worker, prompt string, round int) (verdict, error) {
 		// Never --dangerously-skip-permissions here: the validator only reads,
 		// and runs tests only where the user's own allow rules let it.
 		fmt.Fprintf(j.d.Log, "csm: validador em %s.\n", v)
-		res, err := j.c.call(v, prompt, flags, j.allowed(), append(slices.Clone(writeTools), gitRules...))
+		res, err := j.c.call(v, prompt, flags, j.allowed(false), append(slices.Clone(writeTools), gitRules...))
 		j.record(v, "validador", round, res)
 		if err != nil {
 			return verdict{}, err

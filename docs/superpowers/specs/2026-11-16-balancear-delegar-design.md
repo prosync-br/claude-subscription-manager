@@ -238,7 +238,11 @@ Reading and writing `meta.json` goes through write-temp-then-rename (same as
 `claude -p` cannot ask for permission, so anything not allowed is refused.
 Worker and validator get `--allowedTools` with read tools (`Read`, `Grep`,
 `Glob`, `cat`, `ls`, `grep`, `head`, `tail`, `wc`, `git diff/status/show/log`)
-plus every `--permitir <rule>` (test and build commands). The user's own
+plus every `--permitir <rule>` (test and build commands). context-mode's
+MCP tools need the same: both get `ctx_search`, `ctx_index`, `ctx_stats`;
+only the worker gets `ctx_execute`, `ctx_execute_file`, `ctx_batch_execute`
+(they run code, and the worker can already run code by editing what it
+tests; the validator must not). The user's own
 `allow` rules in `settings.json` still apply. Found in the real end-to-end run:
 without this the validator could not even `cat` a file.
 
@@ -275,7 +279,7 @@ what is asked. Workers that build and test would be costly without it.
 - **doctor:** one line per account, `context-mode: plugin (todas as contas) | MCP | ausente | desconhecido`,
   with install commands when absent
   (`/plugin marketplace add mksglu/claude-context-mode`,
-  `/plugin install context-mode@claude-context-mode`) and `csm sync` when an
+  `/plugin install context-mode@context-mode`) and `csm sync` when an
   MCP install is missing on some account.
 - `csm run` and modo balancear never require it.
 

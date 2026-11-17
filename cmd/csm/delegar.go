@@ -26,7 +26,7 @@ const delegarHelp = `uso: csm delegar "<tarefa>" | --arquivo <f> | -   [--pastas
 
 var contextModeInstall = []string{
 	"/plugin marketplace add mksglu/claude-context-mode",
-	"/plugin install context-mode@claude-context-mode",
+	"/plugin install context-mode@context-mode",
 }
 
 func installLines(indent string) string {

@@ -62,10 +62,16 @@ func TestRunAllowsReadOnlyAndUserCommands(t *testing.T) {
 	f.reply(1, workerOK)
 	f.reply(2, approve)
 	Run(f.deps(), "principal", "x", Options{Rounds: 2, Allow: []string{"Bash(go test *)"}})
-	for i, c := range f.calls() {
-		if !strings.Contains(c, "--allowedTools Read Grep Glob Bash(git diff) Bash(git diff *) Bash(git status)") || !strings.Contains(c, "Bash(go test *) --disallowedTools") {
+	calls := f.calls()
+	for i, c := range calls {
+		if !strings.Contains(c, "--allowedTools Read Grep Glob Bash(git diff) Bash(git diff *) Bash(git status)") ||
+			!strings.Contains(c, "Bash(go test *) --disallowedTools") || !strings.Contains(c, ctxTool("ctx_search")) {
 			t.Fatalf("call %d: %q", i, c)
 		}
+	}
+	// Running code through context-mode is the worker's; the validator only reads.
+	if !strings.Contains(calls[0], ctxTool("ctx_execute")) || strings.Contains(calls[1], ctxTool("ctx_execute")) {
+		t.Fatalf("ctx_execute: %q", calls)
 	}
 }
 

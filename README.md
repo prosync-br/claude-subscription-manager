@@ -116,7 +116,7 @@ Instale uma vez na conta principal (os plugins são compartilhados entre as
 contas):
 
     /plugin marketplace add mksglu/claude-context-mode
-    /plugin install context-mode@claude-context-mode
+    /plugin install context-mode@context-mode
 
 `csm doctor` mostra se cada conta tem. Para rodar sem: `--sem-context-mode`,
 ou `"requireContextMode": false` no `csm.json`. `csm delegar --stats` compara

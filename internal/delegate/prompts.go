@@ -38,6 +38,17 @@ var gitRules = func() []string {
 	return out
 }()
 
+// ctxTool is a context-mode MCP tool's permission name.
+func ctxTool(name string) string { return "mcp__plugin_context-mode_context-mode__" + name }
+
+// ctxRead lets worker and validator search what context-mode indexed;
+// ctxRun runs code through it (where its token savings come from), so only
+// the worker gets it: it can already run code by editing what it tests.
+var (
+	ctxRead = []string{ctxTool("ctx_search"), ctxTool("ctx_index"), ctxTool("ctx_stats")}
+	ctxRun  = []string{ctxTool("ctx_execute"), ctxTool("ctx_execute_file"), ctxTool("ctx_batch_execute")}
+)
+
 // writeTools are denied to the validator, which only reads.
 var writeTools = []string{"Edit", "Write", "NotebookEdit"}
 
