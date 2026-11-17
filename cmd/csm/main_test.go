@@ -115,3 +115,60 @@ func TestWriteStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestModeCommand(t *testing.T) {
+	dir := t.TempDir()
+	out := &bytes.Buffer{}
+	a := &app{p: paths.Paths{Home: dir}, reg: registry.Default(), out: out}
+	if code, err := a.mode([]string{"balancear"}); err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	got, err := registry.Load(a.p.Registry())
+	if err != nil || got.ModeOrDefault() != registry.ModeBalance {
+		t.Fatalf("saved %+v err %v", got, err)
+	}
+	if code, _ := a.mode([]string{"turbo"}); code != 2 {
+		t.Fatalf("turbo code %d", code)
+	}
+	if code, _ := a.mode([]string{"a", "b"}); code != 2 {
+		t.Fatalf("two args code %d", code)
+	}
+	if !strings.Contains(out.String(), "modo: balancear") {
+		t.Fatalf("out %q", out.String())
+	}
+}
+
+func TestRunMode(t *testing.T) {
+	mode, rest := runMode([]string{"--balancear", "--model", "opus"})
+	if mode != registry.ModeBalance || !reflect.DeepEqual(rest, []string{"--model", "opus"}) {
+		t.Fatalf("%q %q", mode, rest)
+	}
+	mode, rest = runMode([]string{"--rodizio"})
+	if mode != registry.ModeRotation || len(rest) != 0 {
+		t.Fatalf("%q %q", mode, rest)
+	}
+	mode, rest = runMode([]string{"--continue"})
+	if mode != "" || !reflect.DeepEqual(rest, []string{"--continue"}) {
+		t.Fatalf("%q %q", mode, rest)
+	}
+}
+
+func TestModeLine(t *testing.T) {
+	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	mk := func(name string, five, seven float64, weekly time.Duration) usage.Candidate {
+		return usage.Candidate{Name: name, Usage: usage.Usage{Known: true,
+			FiveHour: usage.Window{Pct: five}, SevenDay: usage.Window{Pct: seven, ResetsAt: now.Add(weekly)}}}
+	}
+	c := []usage.Candidate{mk("principal", 10, 0, 144*time.Hour), mk("conta2", 90, 50, 24*time.Hour)}
+	reg := registry.Default()
+	if got := modeLine(reg, c, now); got != "Modo: rodizio. Ordem agora: conta2, principal" {
+		t.Fatalf("rodizio: %q", got)
+	}
+	reg.Mode = registry.ModeBalance
+	if got := modeLine(reg, c, now); got != "Modo: balancear. Ordem agora: principal, conta2" {
+		t.Fatalf("balancear: %q", got)
+	}
+	if got := modeLine(reg, nil, now); got != "Modo: balancear. Ordem agora: nenhuma conta disponível" {
+		t.Fatalf("empty: %q", got)
+	}
+}
