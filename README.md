@@ -24,6 +24,8 @@ csm refresh           # atualiza o uso de todas as contas (não gasta limite)
 csm run               # abre na conta do rodízio que vence antes; troca sozinho no limite
 csm use conta2        # abre direto numa conta, com rodízio ou não
 csm rodizio adm off   # tira a conta do rodízio (on devolve; sem valor mostra)
+csm modo balancear    # padrão: espalha o uso pela urgência (rodizio volta ao antigo)
+csm run --balancear   # só nesta execução
 csm remove conta2     # remove o perfil e o login dele
 csm sync              # recria links e copia MCP servers do principal
 csm doctor            # diagnóstico
@@ -52,6 +54,20 @@ ao trocar; uma conversa aberta não muda de conta sozinha.
 
 Sem nenhuma conta disponível, o `csm` mostra qual volta primeiro e quando. Nesse
 caso o `csm run` não abre o Claude; `csm use <nome>` abre mesmo assim.
+
+### Modo balancear
+
+Em vez de usar uma conta até o limite, o `csm run` abre na conta com maior
+urgência: quanto do limite semanal sobra por hora até o reset, vezes a folga
+da janela de 5h. Uma conta que vence amanhã com 50% livre vai antes de uma que
+vence em 6 dias; uma conta com a janela de 5h quase cheia cede a vez.
+
+- `csm modo balancear` vira o padrão; `csm modo rodizio` volta ao rodízio.
+- `csm run --balancear` / `--rodizio` vale só para aquela execução.
+- `csm status` mostra o modo e a ordem em que as contas seriam abertas agora.
+- O balanceamento escolhe a conta ao abrir e ao trocar no limite. Ele nunca
+  troca uma conversa aberta só para balancear: o cache de prompt é por conta,
+  e a conta nova teria de reler o contexto inteiro.
 
 ### Troca automática
 
