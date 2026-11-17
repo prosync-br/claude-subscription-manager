@@ -43,9 +43,15 @@ var writeTools = []string{"Edit", "Write", "NotebookEdit"}
 
 // readTools are allowed to worker and validator: reading files and the state
 // of the repo. Test and build commands come from --permitir.
-var readTools = []string{"Read", "Grep", "Glob",
-	"Bash(git diff *)", "Bash(git status *)", "Bash(git show *)", "Bash(git log *)",
-	"Bash(cat *)", "Bash(ls *)", "Bash(grep *)", "Bash(head *)", "Bash(tail *)", "Bash(wc *)"}
+// Each command gets its bare form too: "Bash(git status *)" misses a plain
+// "git status".
+var readTools = func() []string {
+	out := []string{"Read", "Grep", "Glob"}
+	for _, c := range []string{"git diff", "git status", "git show", "git log", "cat", "ls", "grep", "head", "tail", "wc"} {
+		out = append(out, "Bash("+c+")", "Bash("+c+" *)")
+	}
+	return out
+}()
 
 // maxDiff bounds the diff sent to the validator.
 const maxDiff = 60000
