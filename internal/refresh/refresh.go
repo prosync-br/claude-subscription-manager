@@ -6,6 +6,7 @@ package refresh
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -29,11 +30,20 @@ type Options struct {
 	Step     time.Duration // base pause between keystrokes (default 1s)
 }
 
+// MinAge is Claude Code's own floor: it does not rewrite the usage cache while
+// the cached data for the logged-in account is younger than this (60s in
+// 2.1.x), so opening it would only wait for the timeout.
+const MinAge = 60 * time.Second
+
 func Run(o Options) error {
 	if o.Step <= 0 {
 		o.Step = time.Second
 	}
-	before := usage.Read(o.JSONPath).FetchedAt
+	cur := usage.Read(o.JSONPath)
+	if cur.Known && time.Since(cur.FetchedAt) < MinAge && sameAccount(o.JSONPath) {
+		return nil
+	}
+	before := cur.FetchedAt
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return err
 	}
@@ -82,8 +92,11 @@ func Run(o Options) error {
 	send := func(s string) { _, _ = ptmx.Write([]byte(s)) }
 
 	deadline := time.Now().Add(o.Timeout)
-	wait := func(cond func() bool) bool {
-		for time.Now().Before(deadline) {
+	waitUntil := func(until time.Time, cond func() bool) bool {
+		if until.After(deadline) {
+			until = deadline
+		}
+		for time.Now().Before(until) {
 			if cond() {
 				return true
 			}
@@ -95,6 +108,7 @@ func Run(o Options) error {
 		}
 		return false
 	}
+	wait := func(cond func() bool) bool { return waitUntil(deadline, cond) }
 
 	trusted := false
 	ready := wait(func() bool {
@@ -115,13 +129,21 @@ func Run(o Options) error {
 	if !ready {
 		return ErrTimeout
 	}
-	time.Sleep(2 * o.Step)
-	send("/usage")
-	time.Sleep(o.Step)
+	// Type the command, wait for the prompt to echo it, then press Enter.
+	// Keystrokes sent before the input box is listening are dropped, so the
+	// command is retyped (after clearing the line) until it shows up.
+	typed := false
+	for i := 0; i < 4 && !typed; i++ {
+		time.Sleep(o.Step / 4)
+		clear()
+		send("\x15/usage") // Ctrl-U clears whatever partial input is there
+		typed = waitUntil(time.Now().Add(o.Step), func() bool { return seen("/usage") })
+	}
+	time.Sleep(o.Step / 5)
 	send("\r")
 	updated := wait(func() bool { return usage.Read(o.JSONPath).FetchedAt.After(before) })
 	send("\x1b")
-	time.Sleep(o.Step / 2)
+	time.Sleep(o.Step / 5)
 	send("/exit\r")
 	select {
 	case <-exited:
@@ -131,6 +153,31 @@ func Run(o Options) error {
 		return ErrTimeout
 	}
 	return nil
+}
+
+// sameAccount reports whether the usage cache belongs to the account logged in
+// to this config (Claude Code discards a cache from another account). Missing
+// ids count as a match.
+func sameAccount(jsonPath string) bool {
+	b, err := os.ReadFile(jsonPath)
+	if err != nil {
+		return false
+	}
+	var f struct {
+		OAuth *struct {
+			UUID string `json:"accountUuid"`
+		} `json:"oauthAccount"`
+		Cached *struct {
+			UUID string `json:"accountUuid"`
+		} `json:"cachedUsageUtilization"`
+	}
+	if json.Unmarshal(b, &f) != nil {
+		return false
+	}
+	if f.OAuth == nil || f.Cached == nil || f.OAuth.UUID == "" || f.Cached.UUID == "" {
+		return true
+	}
+	return f.OAuth.UUID == f.Cached.UUID
 }
 
 func withTerm(env []string) []string {

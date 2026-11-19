@@ -185,7 +185,9 @@ pasta:
   caches.
 - Uso lido do cache interno do Claude Code (`cachedUsageUtilization`). Para
   manter atualizado, o `csm` abre o Claude num terminal virtual, roda `/usage`
-  e sai (~15s, sem enviar mensagem ao modelo). O `csm run` faz isso sozinho
+  e sai (~5s, contas em paralelo, sem enviar mensagem ao modelo). Dados com
+  menos de 60s não são buscados de novo: o próprio Claude Code não regrava o
+  cache nesse intervalo. O `csm run` faz isso sozinho
   para contas sem dados ou com dados de mais de 1h, e confere a conta de
   destino antes de oferecer a troca. Se a tela do Claude mudar, o refresh
   falha com aviso e o `csm` usa os dados antigos.
