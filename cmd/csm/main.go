@@ -161,7 +161,7 @@ func (a *app) refresh(names []string) (int, error) {
 	if len(todo) == 0 {
 		return 0, nil
 	}
-	fmt.Fprintf(a.out, "Atualizando uso de %s (uns 15s, não gasta limite)...\n", strings.Join(todo, ", "))
+	fmt.Fprintf(a.out, "Atualizando uso de %s (uns 5s, não gasta limite)...\n", strings.Join(todo, ", "))
 	failed := 0
 	results := a.runner().RefreshAll(todo)
 	for _, n := range todo {

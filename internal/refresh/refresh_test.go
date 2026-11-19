@@ -2,6 +2,7 @@ package refresh
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -50,6 +51,55 @@ func TestRunUpdatesCache(t *testing.T) {
 	u := usage.Read(jsonPath)
 	if !u.Known || u.FiveHour.Pct != 7 {
 		t.Fatalf("cache not written: %+v", u)
+	}
+}
+
+func freshCache(t *testing.T, path, oauthID, cacheID string) {
+	t.Helper()
+	body := fmt.Sprintf(`{"oauthAccount":{"accountUuid":%q},"cachedUsageUtilization":{"fetchedAtMs":%d,"accountUuid":%q,"utilization":{"five_hour":{"utilization":3,"resets_at":"2030-01-01T00:00:00Z"}}}}`,
+		oauthID, time.Now().Add(-10*time.Second).UnixMilli(), cacheID)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunSkipsFreshCache(t *testing.T) {
+	d := t.TempDir()
+	jsonPath := filepath.Join(d, ".claude.json")
+	freshCache(t, jsonPath, "acc-1", "acc-1")
+	start := time.Now()
+	err := Run(Options{
+		Bin:      filepath.Join(d, "missing-claude"), // would fail if started
+		Env:      os.Environ(),
+		Dir:      d,
+		JSONPath: jsonPath,
+		Timeout:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("fresh cache should return at once")
+	}
+}
+
+func TestRunRefreshesCacheFromOtherAccount(t *testing.T) {
+	d := t.TempDir()
+	jsonPath := filepath.Join(d, ".claude.json")
+	freshCache(t, jsonPath, "acc-new", "acc-old")
+	err := Run(Options{
+		Bin:      script(t, fakeClaude),
+		Env:      append(os.Environ(), "CSM_TEST_JSON="+jsonPath),
+		Dir:      filepath.Join(d, "work"),
+		JSONPath: jsonPath,
+		Timeout:  10 * time.Second,
+		Step:     50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := usage.Read(jsonPath); u.FiveHour.Pct != 7 {
+		t.Fatalf("cache from another account was kept: %+v", u)
 	}
 }
 
