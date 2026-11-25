@@ -244,6 +244,33 @@ func TestLaunchWarnsOnce(t *testing.T) {
 	}
 }
 
+func TestWarningOncePerWindowAcrossSessions(t *testing.T) {
+	r, _ := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(97))
+	t.Setenv("CSM_TEST_SLEEP", "0.3")
+	var n int32
+	r.Notify = func(string, string) { atomic.AddInt32(&n, 1) }
+	for i := 0; i < 3; i++ { // three sessions on the same account, same window
+		if _, err := r.Launch("principal", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := atomic.LoadInt32(&n); got != 1 {
+		t.Fatalf("notified %d times across sessions, want 1", got)
+	}
+	// A new window (the 5h limit reset and filled again) warns again.
+	later := now.Add(6 * time.Hour)
+	r.Now = func() time.Time { return later }
+	reset := later.Add(3 * time.Hour).Format(time.RFC3339)
+	writeFile(t, r.P.PrimaryJSON(), fmt.Sprintf(`{"cachedUsageUtilization":{"fetchedAtMs":1,"utilization":{"five_hour":{"utilization":97,"resets_at":%q},"seven_day":{"utilization":0,"resets_at":%q}}}}`, reset, reset))
+	if _, err := r.Launch("principal", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&n); got != 2 {
+		t.Fatalf("new window notified total %d, want 2", got)
+	}
+}
+
 func TestLaunchUnknownProfile(t *testing.T) {
 	r, _ := newTestRunner(t)
 	if _, err := r.Launch("nope", nil); err == nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -337,16 +338,54 @@ func (r Runner) watch(name string, auto bool, done <-chan struct{}) {
 		case <-done:
 			return
 		case <-t.C:
-			eff := r.usageOf(name).Effective(r.Now())
+			now := r.Now()
+			u := r.usageOf(name)
+			eff := u.Effective(now)
 			switch {
 			case eff >= r.Reg.WarnThreshold && !warned:
 				warned = true
-				r.Notify("Claude: limite quase no fim", warnMsg(name, eff, auto, r.Reg.Rotates(name)))
+				if r.claimWarning(name, u, now) {
+					r.Notify("Claude: limite quase no fim", warnMsg(name, eff, auto, r.Reg.Rotates(name)))
+				}
 			case eff >= 0 && eff < r.Reg.WarnThreshold:
 				warned = false
 			}
 		}
 	}
+}
+
+// claimWarning reports whether this process should show the near-limit
+// warning: one per account and limit window across every running csm, since
+// each session on the account watches it. The first to create the marker
+// file wins; on any other error it warns rather than stay silent.
+func (r Runner) claimWarning(name string, u usage.Usage, now time.Time) bool {
+	w := u.SevenDay
+	if u.FiveHour.At(now) >= u.SevenDay.At(now) {
+		w = u.FiveHour
+	}
+	key := now.Truncate(5 * time.Hour).Unix()
+	if !w.ResetsAt.IsZero() {
+		key = w.ResetsAt.Round(time.Minute).Unix() // resets_at jitters by microseconds
+	}
+	dir := r.P.WarnDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return true
+	}
+	if es, err := os.ReadDir(dir); err == nil {
+		for _, e := range es {
+			if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > 8*24*time.Hour {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	f, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("%s-%d", name, key)), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return false
+	}
+	if err == nil {
+		_ = f.Close()
+	}
+	return true
 }
 
 func warnMsg(name string, pct float64, auto, rotates bool) string {

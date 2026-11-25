@@ -52,5 +52,10 @@ func (p Paths) ConfigJSON(name string, primary bool) string {
 // DelegarDir holds csm delegar's runs, claims and stats (a dot name, so it
 // can never collide with a profile name).
 func (p Paths) DelegarDir() string { return filepath.Join(p.ProfilesRoot(), ".delegar") }
-func (p Paths) RunsDir() string    { return filepath.Join(p.DelegarDir(), "runs") }
-func (p Paths) StatsPath() string  { return filepath.Join(p.DelegarDir(), "stats.jsonl") }
+
+func (p Paths) RunsDir() string   { return filepath.Join(p.DelegarDir(), "runs") }
+func (p Paths) StatsPath() string { return filepath.Join(p.DelegarDir(), "stats.jsonl") }
+
+// WarnDir records which near-limit warnings were already shown, so several
+// sessions on one account warn once.
+func (p Paths) WarnDir() string { return filepath.Join(p.ProfilesRoot(), ".avisos") }
