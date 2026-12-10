@@ -115,3 +115,26 @@ func TestNextArgs(t *testing.T) {
 		t.Fatalf("unknown: %q", got)
 	}
 }
+
+func TestSetOwnerAppendsRecord(t *testing.T) {
+	dir := t.TempDir()
+	id := "11111111-1111-4111-8111-111111111111"
+	if err := SetOwner(dir, id, "acc", "org"); err != nil { // no transcript: no-op
+		t.Fatal(err)
+	}
+	if Exists(dir, id) {
+		t.Fatal("created a transcript")
+	}
+	p := filepath.Join(dir, id+".jsonl")
+	if err := os.WriteFile(p, []byte("{\"type\":\"user\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetOwner(dir, id, "acc", "org"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	want := "{\"type\":\"user\"}\n" + `{"accountUuid":"acc","organizationUuid":"org","sessionId":"` + id + `","type":"session-owner","via":"login"}` + "\n"
+	if string(b) != want {
+		t.Fatalf("got %q", b)
+	}
+}

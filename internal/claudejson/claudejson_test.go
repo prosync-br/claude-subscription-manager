@@ -142,3 +142,16 @@ func TestCopyTrustLeavesFileAloneWhenNothingToDo(t *testing.T) {
 		}
 	}
 }
+
+func TestAccount(t *testing.T) {
+	p := filepath.Join(t.TempDir(), ".claude.json")
+	if a, o := Account(p); a != "" || o != "" {
+		t.Fatalf("missing file: %q %q", a, o)
+	}
+	if err := os.WriteFile(p, []byte(`{"oauthAccount":{"accountUuid":"acc","organizationUuid":"org"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a, o := Account(p); a != "acc" || o != "org" {
+		t.Fatalf("got %q %q", a, o)
+	}
+}
