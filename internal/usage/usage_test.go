@@ -216,3 +216,24 @@ func TestBalanceTieKeepsInputOrder(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestParseAccountAndPlan(t *testing.T) {
+	cache := `"cachedUsageUtilization":{"fetchedAtMs":1793987376862,"accountUuid":"acc-1","utilization":{"five_hour":{"utilization":4}}}`
+	cases := []struct {
+		name, in     string
+		known, inact bool
+		account      string
+	}{
+		{"paid", `{"oauthAccount":{"accountUuid":"acc-1","billingType":"stripe_subscription","organizationType":"claude_pro"},` + cache + `}`, true, false, "acc-1"},
+		{"lapsed", `{"oauthAccount":{"accountUuid":"acc-1","billingType":"none","organizationType":"claude_pro"},` + cache + `}`, true, true, "acc-1"},
+		{"team seat", `{"oauthAccount":{"accountUuid":"acc-1","billingType":"none","organizationType":"claude_team"},` + cache + `}`, true, false, "acc-1"},
+		{"cache from other account", `{"oauthAccount":{"accountUuid":"acc-2","billingType":"none"},` + cache + `}`, false, true, "acc-2"},
+		{"no cache", `{"oauthAccount":{"accountUuid":"acc-3"}}`, false, false, "acc-3"},
+	}
+	for _, c := range cases {
+		u := Parse([]byte(c.in))
+		if u.Known != c.known || u.Inactive != c.inact || u.Account != c.account {
+			t.Errorf("%s: got %+v", c.name, u)
+		}
+	}
+}

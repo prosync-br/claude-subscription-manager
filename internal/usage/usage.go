@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -21,6 +22,12 @@ type Usage struct {
 	FiveHour  Window
 	SevenDay  Window
 	FetchedAt time.Time
+	// Account is the logged-in account (oauthAccount.accountUuid), "" if
+	// unknown. Two profiles with the same Account share one usage limit.
+	Account string
+	// Inactive: Claude Code reports no paid plan for the logged-in account
+	// (billingType "none", e.g. a lapsed Pro or a free account).
+	Inactive bool
 }
 
 type rawWindow struct {
@@ -29,8 +36,14 @@ type rawWindow struct {
 }
 
 type rawFile struct {
+	OAuth *struct {
+		AccountUUID string `json:"accountUuid"`
+		BillingType string `json:"billingType"`
+		OrgType     string `json:"organizationType"`
+	} `json:"oauthAccount"`
 	Cached *struct {
-		FetchedAtMs int64 `json:"fetchedAtMs"`
+		FetchedAtMs int64  `json:"fetchedAtMs"`
+		AccountUUID string `json:"accountUuid"`
 		Utilization struct {
 			FiveHour *rawWindow `json:"five_hour"`
 			SevenDay *rawWindow `json:"seven_day"`
@@ -48,15 +61,32 @@ func Read(path string) Usage {
 
 func Parse(b []byte) Usage {
 	var f rawFile
-	if json.Unmarshal(b, &f) != nil || f.Cached == nil {
+	if json.Unmarshal(b, &f) != nil {
 		return Usage{}
+	}
+	var u Usage
+	if f.OAuth != nil {
+		u.Account = f.OAuth.AccountUUID
+		u.Inactive = inactive(f.OAuth.BillingType, f.OAuth.OrgType)
+	}
+	// A cache left by another account (after a /login) is not this account's.
+	if f.Cached == nil || (u.Account != "" && f.Cached.AccountUUID != "" && f.Cached.AccountUUID != u.Account) {
+		return u
 	}
 	fh, ok1 := toWindow(f.Cached.Utilization.FiveHour)
 	sd, ok2 := toWindow(f.Cached.Utilization.SevenDay)
 	if !ok1 && !ok2 {
-		return Usage{}
+		return u
 	}
-	return Usage{Known: true, FiveHour: fh, SevenDay: sd, FetchedAt: time.UnixMilli(f.Cached.FetchedAtMs)}
+	u.Known, u.FiveHour, u.SevenDay, u.FetchedAt = true, fh, sd, time.UnixMilli(f.Cached.FetchedAtMs)
+	return u
+}
+
+// inactive: billingType "none" means no paid plan, for personal plans only;
+// team and enterprise seats are billed to the organization, so they never
+// count as inactive.
+func inactive(billing, org string) bool {
+	return billing == "none" && !strings.Contains(org, "team") && !strings.Contains(org, "enterprise")
 }
 
 func toWindow(w *rawWindow) (Window, bool) {

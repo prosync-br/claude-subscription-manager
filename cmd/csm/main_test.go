@@ -107,7 +107,7 @@ func TestWriteStatus(t *testing.T) {
 		{Name: "conta2", LoggedIn: false, NoRotation: true},
 	}
 	var buf bytes.Buffer
-	writeStatus(&buf, rows, now, 95)
+	writeStatus(&buf, rows, now, 95, false)
 	out := buf.String()
 	for _, want := range []string{"PERFIL", "principal", "97% !", "resetado", "há 2h", "conta2", "sem dados", "não", "RODÍZIO"} {
 		if !strings.Contains(out, want) {
@@ -170,5 +170,49 @@ func TestModeLine(t *testing.T) {
 	}
 	if got := modeLine(reg, nil, now); got != "Modo: balancear. Ordem agora: nenhuma conta disponível" {
 		t.Fatalf("empty: %q", got)
+	}
+}
+
+func TestWriteStatusMarksUnpaidAndSharedAccounts(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	u := func(acc string, inactive bool) usage.Usage {
+		return usage.Usage{Known: true, Account: acc, Inactive: inactive,
+			FiveHour: usage.Window{Pct: 4, ResetsAt: now.Add(time.Hour)}, FetchedAt: now}
+	}
+	rows := []statusRow{
+		{Name: "principal", LoggedIn: true, Usage: u("acc-a", false)},
+		{Name: "conta2", LoggedIn: true, Usage: u("acc-b", true)},
+		{Name: "conta3", LoggedIn: true, Usage: u("acc-c", false)},
+		{Name: "claudeADM", LoggedIn: true, Usage: u("acc-c", false)},
+	}
+	markShared(rows)
+	var plain, color bytes.Buffer
+	writeStatus(&plain, rows, now, 95, false)
+	writeStatus(&color, rows, now, 95, true)
+	out := plain.String()
+	for _, want := range []string{
+		"! conta2: assinatura inativa",
+		"! conta3 e claudeADM estão logados na mesma conta",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "mesma conta") != 1 {
+		t.Errorf("shared-account note repeated:\n%s", out)
+	}
+	if strings.Contains(out, "\x1b") {
+		t.Errorf("escape codes without color:\n%q", out)
+	}
+	lines := strings.Split(color.String(), "\n")
+	if !strings.HasPrefix(lines[2], "\x1b[9;2mconta2 ") || strings.Contains(lines[1]+lines[3], "\x1b") {
+		t.Errorf("only conta2 should be struck through:\n%q", lines[:4])
+	}
+	if !strings.Contains(lines[2], "não") {
+		t.Errorf("unpaid account should show rotation off: %q", lines[2])
+	}
+	// Alignment: the struck row keeps the same column positions.
+	if strings.Index(lines[2], "sim") != strings.Index(lines[3], "sim")+len("\x1b[9;2m") {
+		t.Errorf("columns shifted:\n%s\n%s", lines[2], lines[3])
 	}
 }

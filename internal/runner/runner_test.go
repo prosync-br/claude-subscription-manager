@@ -17,6 +17,7 @@ import (
 	"claude-subscription-manager/internal/paths"
 	"claude-subscription-manager/internal/registry"
 	"claude-subscription-manager/internal/runs"
+	"claude-subscription-manager/internal/usage"
 )
 
 const fakeClaude = `#!/bin/sh
@@ -1168,5 +1169,41 @@ func TestNormalExitWarnsAboutRunningDelegations(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "1 delegação(ões) ainda rodando (csm delegar --lista)") {
 		t.Fatalf("%q", out.String())
+	}
+}
+
+func withAccount(js, account, billing string) string {
+	return strings.Replace(js, "{", fmt.Sprintf(`{"oauthAccount":{"accountUuid":%q,"billingType":%q,"organizationType":"claude_pro"},`, account, billing), 1)
+}
+
+func TestPoolSkipsInactiveAndDuplicateAccounts(t *testing.T) {
+	r, _ := newTestRunner(t)
+	for _, n := range []string{"conta3", "conta4"} {
+		if err := r.Reg.Add(n); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(r.P.ProfileDir(n), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, r.P.PrimaryJSON(), withAccount(usageJSON(10), "acc-a", "stripe_subscription"))
+	writeFile(t, r.P.ProfileJSON("conta2"), withAccount(usageJSON(10), "acc-b", "none"))                // unpaid
+	writeFile(t, r.P.ProfileJSON("conta3"), withAccount(usageJSON(10), "acc-a", "stripe_subscription")) // same as principal
+	writeFile(t, r.P.ProfileJSON("conta4"), withAccount(usageJSON(10), "acc-c", "stripe_subscription"))
+	names := func(c []usage.Candidate) (out []string) {
+		for _, x := range c {
+			out = append(out, x.Name)
+		}
+		return out
+	}
+	if got := names(r.pool("")); !reflect.DeepEqual(got, []string{"principal", "conta4"}) {
+		t.Fatalf("pool(\"\") = %v", got)
+	}
+	// The account a run started on keeps its place, even unpaid or shared.
+	if got := names(r.pool("conta3")); !reflect.DeepEqual(got, []string{"conta3", "conta4"}) {
+		t.Fatalf("pool(conta3) = %v", got)
+	}
+	if got := names(r.pool("conta2")); !reflect.DeepEqual(got, []string{"principal", "conta2", "conta4"}) {
+		t.Fatalf("pool(conta2) = %v", got)
 	}
 }

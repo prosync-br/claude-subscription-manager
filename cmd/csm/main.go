@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -324,6 +326,7 @@ type statusRow struct {
 	LoggedIn   bool
 	NoRotation bool
 	Usage      usage.Usage
+	SameAs     []string // other profiles logged in to the same account
 }
 
 func (a *app) status(args []string) (int, error) {
@@ -346,21 +349,46 @@ func (a *app) status(args []string) (int, error) {
 			Usage:      usage.Read(a.p.ConfigJSON(n, prim)),
 		})
 	}
+	markShared(rows)
 	now := time.Now()
-	writeStatus(a.out, rows, now, a.reg.WarnThreshold)
-	var cands []usage.Candidate
-	for _, r := range rows {
-		if !r.NoRotation {
-			cands = append(cands, usage.Candidate{Name: r.Name, Usage: r.Usage})
-		}
-	}
+	writeStatus(a.out, rows, now, a.reg.WarnThreshold, useColor(a.out))
 	fmt.Fprintln(a.out)
-	fmt.Fprintln(a.out, modeLine(a.reg, cands, now))
+	fmt.Fprintln(a.out, modeLine(a.reg, a.runner().Pool(""), now))
 	return 0, nil
 }
 
-func writeStatus(w io.Writer, rows []statusRow, now time.Time, threshold float64) {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+// joinPT joins names as "a, b e c".
+func joinPT(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " e " + names[len(names)-1]
+}
+
+// markShared fills SameAs for profiles logged in to the same account.
+func markShared(rows []statusRow) {
+	for i := range rows {
+		for j := range rows {
+			if i != j && rows[i].Usage.Account != "" && rows[i].Usage.Account == rows[j].Usage.Account {
+				rows[i].SameAs = append(rows[i].SameAs, rows[j].Name)
+			}
+		}
+	}
+}
+
+// useColor: ANSI styling only on a terminal, and never with NO_COLOR set.
+func useColor(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+func writeStatus(w io.Writer, rows []statusRow, now time.Time, threshold float64, color bool) {
+	var table bytes.Buffer
+	tw := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "PERFIL\tLOGIN\tRODÍZIO\t5H\tRESET 5H\t7D\tRESET 7D\tATUALIZADO")
 	for _, r := range rows {
 		login := "não"
@@ -368,7 +396,7 @@ func writeStatus(w io.Writer, rows []statusRow, now time.Time, threshold float64
 			login = "sim"
 		}
 		rotation := "sim"
-		if r.NoRotation {
+		if r.NoRotation || r.Usage.Inactive {
 			rotation = "não"
 		}
 		if !r.Usage.Known {
@@ -381,6 +409,32 @@ func writeStatus(w io.Writer, rows []statusRow, now time.Time, threshold float64
 			ago(r.Usage.FetchedAt, now))
 	}
 	tw.Flush()
+	// Strike through unpaid accounts. Styling goes on after tabwriter has
+	// aligned the columns, so the escape codes do not count as width.
+	lines := strings.SplitAfter(table.String(), "\n")
+	for i, l := range lines {
+		if i > 0 && i <= len(rows) && rows[i-1].Usage.Inactive && color {
+			l = "\x1b[9;2m" + strings.TrimSuffix(l, "\n") + "\x1b[0m\n"
+		}
+		io.WriteString(w, l)
+	}
+	var notes, said []string
+	for _, r := range rows {
+		if r.Usage.Inactive {
+			notes = append(notes, fmt.Sprintf("%s: assinatura inativa (o Claude não vê plano pago nesta conta). Fica fora do rodízio até voltar.", r.Name))
+		}
+		if len(r.SameAs) > 0 && !slices.Contains(said, r.Name) {
+			group := append([]string{r.Name}, r.SameAs...)
+			said = append(said, group...)
+			notes = append(notes, fmt.Sprintf("%s estão logados na mesma conta (um limite só). No perfil errado: csm use <perfil>, /logout e /login com a conta certa.", joinPT(group)))
+		}
+	}
+	if len(notes) > 0 {
+		fmt.Fprintln(w)
+		for _, n := range notes {
+			fmt.Fprintln(w, "! "+n)
+		}
+	}
 }
 
 func pct(w usage.Window, now time.Time, threshold float64) string {

@@ -153,13 +153,31 @@ func (r Runner) Candidates() []usage.Candidate {
 
 // pool is the accounts csm may pick on its own: those with rotation on, plus
 // first (the account this run started on), which stays eligible even with
-// rotation off. Pass "" before a run has an account.
+// rotation off. Pass "" before a run has an account. Accounts without a paid
+// plan are left out, and so is a profile logged in to an account another
+// profile in the pool already uses (same limit, nothing to gain).
 func (r Runner) pool(first string) []usage.Candidate {
-	var c []usage.Candidate
-	for _, cand := range r.Candidates() {
-		if r.Reg.Rotates(cand.Name) || cand.Name == first {
-			c = append(c, cand)
+	all := r.Candidates()
+	taken := map[string]bool{}
+	for _, cand := range all {
+		if cand.Name == first && cand.Usage.Account != "" {
+			taken[cand.Usage.Account] = true
 		}
+	}
+	var c []usage.Candidate
+	for _, cand := range all {
+		if cand.Name != first {
+			if !r.Reg.Rotates(cand.Name) || cand.Usage.Inactive {
+				continue
+			}
+			if acc := cand.Usage.Account; acc != "" {
+				if taken[acc] {
+					continue
+				}
+				taken[acc] = true
+			}
+		}
+		c = append(c, cand)
 	}
 	return c
 }
