@@ -1,14 +1,11 @@
 name: ci
+# Pull requests only, on Linux: main only gets merged PRs, and macOS is
+# tested locally before each PR (macOS runner minutes cost ~10x Linux).
 on:
-  push:
-    branches: [main]
   pull_request:
 jobs:
   test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
