@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,6 +101,47 @@ func TestRunRefreshesCacheFromOtherAccount(t *testing.T) {
 	}
 	if u := usage.Read(jsonPath); u.FiveHour.Pct != 7 {
 		t.Fatalf("cache from another account was kept: %+v", u)
+	}
+}
+
+// rateLimitedClaude answers /usage the way Claude Code 2.1.332's fullscreen
+// renderer does when the usage endpoint is throttled: cursor moves for spaces.
+const rateLimitedClaude = `#!/bin/sh
+printf 'ready (shift+tab to cycle)\n'
+while IFS= read -r line; do
+  case "$line" in
+    *"/usage"*) printf '\033[31m\342\234\230\033[39m The\033[1Cusage\033[1Cpage is rate limited until 11:54am.\n' ;;
+    *"/exit"*) exit 0 ;;
+  esac
+done
+`
+
+func TestRunStopsWhenRateLimited(t *testing.T) {
+	d := t.TempDir()
+	start := time.Now()
+	err := Run(Options{
+		Bin:      script(t, rateLimitedClaude),
+		Env:      os.Environ(),
+		Dir:      d,
+		JSONPath: filepath.Join(d, ".claude.json"),
+		Timeout:  20 * time.Second,
+		Step:     50 * time.Millisecond,
+	})
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(err.Error(), "11:54am") {
+		t.Fatalf("missing the time in %q", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatal("waited for the timeout instead of stopping")
+	}
+}
+
+func TestScreenText(t *testing.T) {
+	got := screenText([]byte("\x1b[1mClaude\x1b[22m\x1b[1CCode\x1b[3Cv2\x1b]0;title\x07"))
+	if got != "Claude Code   v2" {
+		t.Fatalf("got %q", got)
 	}
 }
 
