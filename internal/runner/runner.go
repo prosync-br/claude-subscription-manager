@@ -443,6 +443,22 @@ func (r Runner) carryTrust(from, to string) {
 	}
 }
 
+// moveSession records the account csm continues on as the owner of the
+// conversation, so Claude Code resumes it there without asking whose it is.
+// A failure only means Claude Code may ask.
+func (r Runner) moveSession(projDir, id, to string) {
+	if id == "" {
+		return
+	}
+	account, org := claudejson.Account(r.P.ConfigJSON(to, r.Reg.IsPrimary(to)))
+	if account == "" {
+		return
+	}
+	if err := session.SetOwner(projDir, id, account, org); err != nil {
+		fmt.Fprintf(r.Out, "csm: não consegui passar a conversa para %s (%v); o Claude pode perguntar de quem ela é.\n", to, err)
+	}
+}
+
 // noAccountMsg tells which account in the pool comes back first.
 func (r Runner) noAccountMsg(pool []usage.Candidate, now time.Time) string {
 	if name, t, ok := usage.SoonestReset(pool, r.Reg.WarnThreshold, now); ok {
@@ -644,6 +660,7 @@ func (r Runner) drive(first string, plan session.Plan, projDir string) (int, err
 		if target != "" {
 			fmt.Fprintf(r.Out, "csm: conta %s bateu o limite; continuando em %s.\n", current, target)
 			r.carryTrust(current, target)
+			r.moveSession(projDir, id, target)
 			current = target
 			launchArgs = continueArgs(projDir, id, plan.Rest, r.resumePrompt(id))
 			continue
@@ -668,6 +685,7 @@ func (r Runner) drive(first string, plan session.Plan, projDir string) (int, err
 			return code, nil
 		}
 		r.carryTrust(current, next.Name)
+		r.moveSession(projDir, id, next.Name)
 		current = next.Name
 		if id == "" {
 			fmt.Fprintln(r.Out, "csm: não deu para saber qual conversa era a deste terminal; escolha na lista.")

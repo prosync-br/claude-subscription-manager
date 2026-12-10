@@ -5,6 +5,8 @@ package session
 
 import (
 	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -170,4 +172,34 @@ func NextArgs(projectDir, id string, rest []string) []string {
 	default:
 		return append([]string{"--session-id", id}, rest...)
 	}
+}
+
+// SetOwner marks account/org as the owner of session id, the way Claude Code
+// records it ({"type":"session-owner",...} lines in the transcript). Since
+// 2.1.34x, Claude Code stops a session resumed on another account with an
+// "This session belongs to another account" dialog (at least when it moves
+// into an organization account), which nobody may be there to answer after a
+// switch at the limit. The newest record wins, so appending one moves the
+// session to the account csm continues on. It does nothing if the transcript
+// does not exist.
+func SetOwner(dir, id, account, org string) error {
+	path := filepath.Join(dir, id+".jsonl")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(map[string]string{
+		"type": "session-owner", "accountUuid": account, "organizationUuid": org,
+		"via": "login", "sessionId": id,
+	})
+	if err == nil {
+		_, err = f.Write(append(b, '\n'))
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

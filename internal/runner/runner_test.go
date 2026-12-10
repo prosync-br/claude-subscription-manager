@@ -1207,3 +1207,27 @@ func TestPoolSkipsInactiveAndDuplicateAccounts(t *testing.T) {
 		t.Fatalf("pool(conta2) = %v", got)
 	}
 }
+
+func TestLimitSwitchMovesSessionToNextAccount(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), withAccount(usageJSON(10), "acc-a", "stripe_subscription"))
+	writeFile(t, r.P.ProfileJSON("conta2"), withAccount(usageJSON(20), "acc-b", "stripe_subscription"))
+	t.Setenv("CSM_TEST_LIMIT_ON", "primary")
+	r.Prompt = noPrompt(t)
+	if _, err := r.Auto(nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readLog(t, log)
+	m := regexp.MustCompile(`--session-id ([0-9a-f-]{36})`).FindStringSubmatch(got[0])
+	if m == nil {
+		t.Fatalf("got %q", got)
+	}
+	b, err := os.ReadFile(filepath.Join(os.Getenv("CSM_TEST_PROJ"), m[1]+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"accountUuid":"acc-b","organizationUuid":"","sessionId":"` + m[1] + `","type":"session-owner","via":"login"}`
+	if !strings.Contains(string(b), want) {
+		t.Fatalf("transcript has no owner record for conta2:\n%s", b)
+	}
+}

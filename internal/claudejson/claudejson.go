@@ -123,3 +123,22 @@ func CopyTrust(src, dest, folder string) error {
 	}
 	return writeMap(dest, to)
 }
+
+// Account is the account and organization logged in to a .claude.json
+// (oauthAccount); both are "" when there is no login there.
+func Account(path string) (account, org string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", ""
+	}
+	var f struct {
+		OAuth *struct {
+			Account string `json:"accountUuid"`
+			Org     string `json:"organizationUuid"`
+		} `json:"oauthAccount"`
+	}
+	if json.Unmarshal(b, &f) != nil || f.OAuth == nil {
+		return "", ""
+	}
+	return f.OAuth.Account, f.OAuth.Org
+}
