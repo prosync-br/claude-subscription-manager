@@ -8,8 +8,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -141,7 +144,20 @@ func Run(o Options) error {
 	}
 	time.Sleep(o.Step / 5)
 	send("\r")
-	updated := wait(func() bool { return usage.Read(o.JSONPath).FetchedAt.After(before) })
+	limitedUntil := ""
+	updated := wait(func() bool {
+		if usage.Read(o.JSONPath).FetchedAt.After(before) {
+			return true
+		}
+		mu.Lock()
+		m := rateLimited.FindStringSubmatch(screenText(buf.Bytes()))
+		mu.Unlock()
+		if m != nil {
+			limitedUntil = strings.TrimSpace(m[1])
+			return true
+		}
+		return false
+	})
 	send("\x1b")
 	time.Sleep(o.Step / 5)
 	send("/exit\r")
@@ -149,10 +165,36 @@ func Run(o Options) error {
 	case <-exited:
 	case <-time.After(5 * time.Second):
 	}
-	if !updated {
+	switch {
+	case limitedUntil != "":
+		return fmt.Errorf("%w até %s", ErrRateLimited, limitedUntil)
+	case !updated:
 		return ErrTimeout
 	}
 	return nil
+}
+
+// ErrRateLimited: Claude Code refused to fetch usage for now ("The usage page
+// is rate limited until 11:54am"), so waiting for the cache is pointless.
+var ErrRateLimited = errors.New("o Claude Code bloqueou a consulta de uso desta conta")
+
+var (
+	rateLimited = regexp.MustCompile(`(?i)rate limited until ([0-9][0-9:]*\s*(?:[ap]m)?)`)
+	cursorRight = regexp.MustCompile(`\x1b\[(\d*)C`)
+	escapes     = regexp.MustCompile(`\x1b\[[0-9;?<>=]*[a-zA-Z~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]|\x1b[=>78]`)
+)
+
+// screenText turns terminal output into plain text. The fullscreen renderer
+// moves the cursor right instead of printing spaces, so that becomes a space.
+func screenText(b []byte) string {
+	s := cursorRight.ReplaceAllStringFunc(string(b), func(m string) string {
+		n, err := strconv.Atoi(m[2 : len(m)-1])
+		if err != nil || n < 1 {
+			n = 1
+		}
+		return strings.Repeat(" ", min(n, 200))
+	})
+	return escapes.ReplaceAllString(s, "")
 }
 
 // sameAccount reports whether the usage cache belongs to the account logged in
