@@ -125,7 +125,7 @@ func (r Runner) refreshStale() {
 func (r Runner) env(name string) []string {
 	var out []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") && !strings.HasPrefix(kv, "CSM_PROFILE=") && !strings.HasPrefix(kv, "CSM_SESSION=") {
+		if !strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") && !strings.HasPrefix(kv, "CSM_PROFILE=") && !strings.HasPrefix(kv, "CSM_SESSION=") && !strings.HasPrefix(kv, "CSM_SWITCH=") {
 			out = append(out, kv)
 		}
 	}
@@ -209,29 +209,34 @@ func (r Runner) Launch(name string, args []string) (int, error) {
 
 // launch runs Claude Code on one profile. When Claude hits the usage limit it
 // calls onLimit with the session in use; a non-empty result closes Claude and
-// comes back as target, so the caller can continue there.
-func (r Runner) launch(name string, args []string, onLimit *limitHandler) (code int, target string, err error) {
+// comes back as next, so the caller can continue there. With onLimit set,
+// `csm trocar` can also ask for a switch through the CSM_SWITCH file; that
+// comes back as a manual next.
+func (r Runner) launch(name string, args []string, onLimit *limitHandler) (code int, next nextAccount, err error) {
 	if !r.Reg.Has(name) {
-		return 1, "", fmt.Errorf("perfil %q não existe", name)
+		return 1, next, fmt.Errorf("perfil %q não existe", name)
 	}
 	bin, err := exec.LookPath(r.ClaudeBin)
 	if err != nil {
-		return 1, "", fmt.Errorf("claude não encontrado no PATH; instale: https://claude.com/claude-code")
+		return 1, next, fmt.Errorf("claude não encontrado no PATH; instale: https://claude.com/claude-code")
 	}
 	if onLimit != nil && hasSettings(args) {
 		fmt.Fprintln(r.Out, "csm: --settings informado; troca automática ao bater o limite desligada.")
 		onLimit = nil
 	}
-	var marker string
+	var marker, switchFile string
 	if onLimit != nil {
 		if err := os.MkdirAll(r.P.LimitDir(), 0o700); err != nil {
-			return 1, "", err
+			return 1, next, err
 		}
-		marker = filepath.Join(r.P.LimitDir(), session.NewID()+".json")
+		id := session.NewID()
+		marker = filepath.Join(r.P.LimitDir(), id+".json")
+		switchFile = filepath.Join(r.P.LimitDir(), id+".trocar")
 		defer os.Remove(marker)
+		defer os.Remove(switchFile)
 		settings, err := hookSettings(marker)
 		if err != nil {
-			return 1, "", err
+			return 1, next, err
 		}
 		args = append([]string{"--settings", settings}, args...)
 		if r.offersDelegation(name, args) {
@@ -240,6 +245,9 @@ func (r Runner) launch(name string, args []string, onLimit *limitHandler) (code 
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Env = r.env(name)
+	if switchFile != "" {
+		cmd.Env = append(cmd.Env, "CSM_SWITCH="+switchFile)
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 
 	sig := make(chan os.Signal, 1)
@@ -247,7 +255,7 @@ func (r Runner) launch(name string, args []string, onLimit *limitHandler) (code 
 	defer signal.Stop(sig)
 
 	if err := cmd.Start(); err != nil {
-		return 1, "", err
+		return 1, next, err
 	}
 	done := make(chan struct{})
 	var wg sync.WaitGroup
@@ -270,28 +278,29 @@ func (r Runner) launch(name string, args []string, onLimit *limitHandler) (code 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			target = r.watchLimit(cmd, marker, onLimit, done)
+			next = r.watchLimit(cmd, marker, switchFile, onLimit, done)
 		}()
 	}
 	err = cmd.Wait()
 	close(done)
 	wg.Wait()
 	if ee, ok := err.(*exec.ExitError); ok {
-		return ee.ExitCode(), target, nil
+		return ee.ExitCode(), next, nil
 	}
 	if err != nil {
-		return 1, target, err
+		return 1, next, err
 	}
-	return 0, target, nil
+	return 0, next, nil
 }
 
 // watchLimit waits for a turn that ends on the limit. Each hit asks onLimit again, so an
 // account that frees up is used on the next attempt. While every account is
 // on the limit it wakes up at the time onLimit gave and asks again, so an
 // unattended session moves on as soon as another account resets, unless
-// Claude already went on by itself. It returns the account Claude was closed
-// for, or "" if Claude exited on its own.
-func (r Runner) watchLimit(cmd *exec.Cmd, marker string, lim *limitHandler, done <-chan struct{}) string {
+// Claude already went on by itself. A request in switchFile (from csm trocar)
+// closes Claude for that account at once. It returns the account Claude was
+// closed for, or a zero nextAccount if Claude exited on its own.
+func (r Runner) watchLimit(cmd *exec.Cmd, marker, switchFile string, lim *limitHandler, done <-chan struct{}) nextAccount {
 	t := time.NewTicker(r.limitPoll())
 	defer t.Stop()
 	var wakeAt time.Time // set while every account is on the limit
@@ -300,12 +309,17 @@ func (r Runner) watchLimit(cmd *exec.Cmd, marker string, lim *limitHandler, done
 	for {
 		select {
 		case <-done:
-			return ""
+			return nextAccount{}
 		case <-t.C:
 		}
-		target := ""
-		if ev, ok := readMarker(marker); ok {
+		target, manual := "", false
+		if name := takeSwitch(switchFile); name != "" {
+			target, manual = name, true
+		} else if ev, ok := readMarker(marker); ok {
 			_ = os.Remove(marker)
+			if lim.seen != nil {
+				lim.seen(ev.SessionID)
+			}
 			if !ev.limited() {
 				wakeAt = time.Time{} // a turn ended fine: the account has room again
 				continue
@@ -324,7 +338,7 @@ func (r Runner) watchLimit(cmd *exec.Cmd, marker string, lim *limitHandler, done
 		}
 		select {
 		case <-done:
-			return "" // the user left while csm was checking the accounts
+			return nextAccount{} // the user left while csm was checking the accounts
 		default:
 		}
 		_ = cmd.Process.Signal(syscall.SIGTERM)
@@ -333,7 +347,7 @@ func (r Runner) watchLimit(cmd *exec.Cmd, marker string, lim *limitHandler, done
 		case <-time.After(5 * time.Second):
 			_ = cmd.Process.Kill()
 		}
-		return target
+		return nextAccount{name: target, manual: manual}
 	}
 }
 
@@ -636,13 +650,15 @@ func (r Runner) drive(first string, plan session.Plan, projDir string) (int, err
 		r.Session = id
 		limited := false
 		started := time.Now()
-		code, target, err := r.launch(current, launchArgs, &limitHandler{
-			hit: func(sessionID string) (string, time.Time) {
-				limited = true
-				hit[current] = r.Now()
+		code, next, err := r.launch(current, launchArgs, &limitHandler{
+			seen: func(sessionID string) {
 				if sessionID != "" { // the hook knows best: /clear starts a new one
 					id = sessionID
 				}
+			},
+			hit: func(string) (string, time.Time) {
+				limited = true
+				hit[current] = r.Now()
 				return r.limitTarget(first, current, hit, false)
 			},
 			wake: func() (string, time.Time) { return r.limitTarget(first, current, hit, true) },
@@ -657,7 +673,15 @@ func (r Runner) drive(first string, plan session.Plan, projDir string) (int, err
 				id = changed[0]
 			}
 		}
-		if target != "" {
+		if next.manual {
+			fmt.Fprintf(r.Out, "csm: trocando de %s para %s (pedido seu).\n", current, next.name)
+			r.carryTrust(current, next.name)
+			r.moveSession(projDir, id, next.name)
+			current, first = next.name, next.name // the user's pick leads the rest of the run
+			launchArgs = session.NextArgs(projDir, id, plan.Rest)
+			continue
+		}
+		if target := next.name; target != "" {
 			fmt.Fprintf(r.Out, "csm: conta %s bateu o limite; continuando em %s.\n", current, target)
 			r.carryTrust(current, target)
 			r.moveSession(projDir, id, target)
@@ -670,7 +694,7 @@ func (r Runner) drive(first string, plan session.Plan, projDir string) (int, err
 		if !limited && cur < r.Reg.WarnThreshold {
 			return code, nil
 		}
-		cands, next, ok := r.pickNext(first, current, hit, r.Out)
+		cands, cand, ok := r.pickNext(first, current, hit, r.Out)
 		if !ok {
 			fmt.Fprintln(r.Out, "csm: "+r.noAccountMsg(cands, now))
 			return code, nil
@@ -680,13 +704,13 @@ func (r Runner) drive(first string, plan session.Plan, projDir string) (int, err
 			state = "bateu o limite"
 		}
 		q := fmt.Sprintf("Conta %s %s. Trocar para %s (%.0f%%) e continuar a conversa? [S/n] ",
-			current, state, next.Name, next.Usage.Effective(now))
+			current, state, cand.Name, cand.Usage.Effective(now))
 		if !r.Prompt(q) {
 			return code, nil
 		}
-		r.carryTrust(current, next.Name)
-		r.moveSession(projDir, id, next.Name)
-		current = next.Name
+		r.carryTrust(current, cand.Name)
+		r.moveSession(projDir, id, cand.Name)
+		current = cand.Name
 		if id == "" {
 			fmt.Fprintln(r.Out, "csm: não deu para saber qual conversa era a deste terminal; escolha na lista.")
 		}
