@@ -42,6 +42,8 @@ Uso:
                               roda a tarefa noutra conta e valida em outra
                               (csm delegar --lista | --aguardar | --stats)
   csm rodizio <nome> [on|off] mostra ou muda se a conta entra no rodízio
+  csm trocar [nome]           de dentro do Claude: continua esta conversa noutra
+                              conta (sem nome: a melhor pelo modo). Também /trocar
 
   args vão para o Claude (ex.: --continue, --model opus).
   --dsp = --dangerously-skip-permissions
@@ -96,6 +98,8 @@ func run(args []string) int {
 		code, err = a.runAuto(rest)
 	case "rodizio":
 		code, err = a.rotation(rest)
+	case "trocar":
+		code, err = a.trocar(rest)
 	case "modo":
 		code, err = a.mode(rest)
 	case "delegar":
@@ -293,6 +297,36 @@ func (a *app) list() (int, error) {
 }
 
 // rotation shows or changes whether csm may pick an account on its own.
+// trocar asks the csm run that opened this Claude to continue the
+// conversation on another account. It only works inside that Claude, which
+// gets the request file as CSM_SWITCH.
+func (a *app) trocar(args []string) (int, error) {
+	if len(args) > 1 {
+		return 2, errors.New("uso: csm trocar [nome]")
+	}
+	file, current := os.Getenv("CSM_SWITCH"), os.Getenv("CSM_PROFILE")
+	if file == "" || current == "" {
+		return 1, errors.New("este Claude não foi aberto pelo csm; saia e rode csm use <nome>")
+	}
+	name := ""
+	if len(args) == 1 {
+		name = args[0]
+	}
+	target, same, err := a.runner().SwitchTarget(current, name)
+	if err != nil {
+		return 1, err
+	}
+	if same {
+		fmt.Fprintf(a.out, "csm: já está em %s.\n", target)
+		return 0, nil
+	}
+	if err := runner.RequestSwitch(file, target); err != nil {
+		return 1, fmt.Errorf("não consegui pedir a troca (%v); o csm run ainda está aberto?", err)
+	}
+	fmt.Fprintf(a.out, "csm: trocando de %s para %s...\n", current, target)
+	return 0, nil
+}
+
 func (a *app) rotation(args []string) (int, error) {
 	const help = "uso: csm rodizio <nome> [on|off]"
 	if len(args) == 0 || len(args) > 2 {

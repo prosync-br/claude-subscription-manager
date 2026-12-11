@@ -34,6 +34,16 @@ echo "${CLAUDE_CONFIG_DIR:-primary}$out" >> "$CSM_TEST_LOG"
 if [ -n "$CSM_TEST_OTHER" ]; then sleep 0.05; echo x >> "$CSM_TEST_PROJ/$CSM_TEST_OTHER.jsonl"; fi
 if [ -n "$CSM_TEST_SLEEP" ]; then sleep "$CSM_TEST_SLEEP"; fi
 if [ -z "$CLAUDE_CONFIG_DIR" ] && [ -n "$CSM_TEST_RAISE" ]; then cp "$CSM_TEST_RAISE" "$CSM_TEST_PRIMARY_JSON"; fi
+if [ -n "$CSM_SWITCH" ] && [ "$CSM_TEST_SWITCH_ON" = "${CLAUDE_CONFIG_DIR:-primary}" ]; then
+  if [ -n "$CSM_TEST_HOOK_SID" ]; then
+    marker=$(printf '%s' "$settings" | sed -n "s/.*'\(.*\)'.*/\1/p")
+    printf '{"hook_event_name":"Stop","session_id":"%s","transcript_path":""}' "$CSM_TEST_HOOK_SID" > "$marker"
+    sleep 0.1
+  fi
+  printf '%s' "$CSM_TEST_SWITCH_TO" > "$CSM_SWITCH"
+  trap 'kill $! 2>/dev/null; exit 143' TERM
+  sleep 5 & wait $!
+fi
 if [ -n "$settings" ] && { [ "$CSM_TEST_LIMIT_ON" = all ] || [ "$CSM_TEST_LIMIT_ON" = "${CLAUDE_CONFIG_DIR:-primary}" ]; }; then
   marker=$(printf '%s' "$settings" | sed -n "s/.*'\(.*\)'.*/\1/p")
   printf '{"hook_event_name":"%s","session_id":"%s","transcript_path":"%s","error":"rate_limit"}' "${CSM_TEST_EVENT:-StopFailure}" "${CSM_TEST_HOOK_SID:-$sid}" "$CSM_TEST_TRANSCRIPT" > "$marker"
@@ -79,6 +89,9 @@ func newTestRunner(t *testing.T) (Runner, string) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "/must/be/removed")
 	t.Setenv("CSM_TEST_OTHER", "")
 	t.Setenv("CSM_TEST_LIMIT_ON", "")
+	t.Setenv("CSM_TEST_SWITCH_ON", "")
+	t.Setenv("CSM_TEST_SWITCH_TO", "")
+	t.Setenv("CSM_SWITCH", "/must/be/replaced")
 	t.Setenv("CSM_TEST_STAY", "")
 	t.Setenv("CSM_TEST_HOOK_SID", "")
 	t.Setenv("CSM_TEST_EVENT", "")
@@ -1229,5 +1242,130 @@ func TestLimitSwitchMovesSessionToNextAccount(t *testing.T) {
 	want := `{"accountUuid":"acc-b","organizationUuid":"","sessionId":"` + m[1] + `","type":"session-owner","via":"login"}`
 	if !strings.Contains(string(b), want) {
 		t.Fatalf("transcript has no owner record for conta2:\n%s", b)
+	}
+}
+
+func TestManualSwitchResumesOnRequestedAccount(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), withAccount(usageJSON(10), "acc-a", "stripe_subscription"))
+	writeFile(t, r.P.ProfileJSON("conta2"), withAccount(usageJSON(20), "acc-b", "stripe_subscription"))
+	t.Setenv("CSM_TEST_SWITCH_ON", "primary")
+	t.Setenv("CSM_TEST_SWITCH_TO", "conta2")
+	var out strings.Builder
+	r.Out = &out
+	r.Prompt = noPrompt(t)
+	if _, err := r.Use("principal", nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readLog(t, log)
+	if len(got) != 2 {
+		t.Fatalf("want 2 launches, got %q", got)
+	}
+	m := regexp.MustCompile(`--session-id ([0-9a-f-]{36})`).FindStringSubmatch(got[0])
+	if m == nil {
+		t.Fatalf("got %q", got)
+	}
+	if want := r.P.ProfileDir("conta2") + " --resume " + m[1]; strings.TrimSpace(got[1]) != want {
+		t.Fatalf("second launch = %q, want %q (no continue prompt)", got[1], want)
+	}
+	if !strings.Contains(out.String(), "trocando de principal para conta2 (pedido seu)") {
+		t.Fatalf("output: %q", out.String())
+	}
+	b, err := os.ReadFile(filepath.Join(os.Getenv("CSM_TEST_PROJ"), m[1]+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"accountUuid":"acc-b"`) {
+		t.Fatalf("transcript has no owner record for conta2:\n%s", b)
+	}
+}
+
+func TestManualSwitchFollowsHookSession(t *testing.T) {
+	r, log := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	const sid = "11111111-2222-3333-4444-555555555555"
+	writeFile(t, filepath.Join(mkdir(t, os.Getenv("CSM_TEST_PROJ")), sid+".jsonl"), "x\n")
+	t.Setenv("CSM_TEST_SWITCH_ON", "primary")
+	t.Setenv("CSM_TEST_SWITCH_TO", "conta2")
+	t.Setenv("CSM_TEST_HOOK_SID", sid)
+	r.Prompt = noPrompt(t)
+	if _, err := r.Use("principal", nil); err != nil {
+		t.Fatal(err)
+	}
+	got := readLog(t, log)
+	if len(got) != 2 || !strings.HasSuffix(strings.TrimSpace(got[1]), "--resume "+sid) {
+		t.Fatalf("got %q, want resume of the session the hook reported", got)
+	}
+}
+
+func mkdir(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestSwitchTarget(t *testing.T) {
+	r, _ := newTestRunner(t)
+	if err := r.Reg.Add("adm"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Reg.Add("pago-nao"); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"adm", "pago-nao"} {
+		mkdir(t, r.P.ProfileDir(n))
+	}
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(100))
+	writeFile(t, r.P.ProfileJSON("adm"), usageJSON(40))
+	writeFile(t, r.P.ProfileJSON("pago-nao"), withAccount(usageJSON(0), "acc-x", "none"))
+	r.Reg.NoRotation = []string{"adm"}
+	r.LoggedIn = func(n string) bool { return n != "sem-login" }
+
+	cases := []struct {
+		current, name, want string
+		same                bool
+		err                 string
+	}{
+		{"principal", "adm", "adm", false, ""},                     // rotation off: allowed
+		{"principal", "principal", "principal", true, ""},          // same account: no-op
+		{"principal", "nada", "", false, "não existe"},             // unknown
+		{"principal", "conta2", "", false, "no limite até"},        // at the limit
+		{"principal", "pago-nao", "", false, "assinatura inativa"}, // no paid plan
+	}
+	for _, c := range cases {
+		got, same, err := r.SwitchTarget(c.current, c.name)
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%s→%s: err = %v, want %q", c.current, c.name, err, c.err)
+			}
+			continue
+		}
+		if err != nil || got != c.want || same != c.same {
+			t.Errorf("%s→%s = %q %v %v, want %q %v", c.current, c.name, got, same, err, c.want, c.same)
+		}
+	}
+
+	if err := r.Reg.Add("sem-login"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.SwitchTarget("principal", "sem-login"); err == nil || !strings.Contains(err.Error(), "/login") {
+		t.Errorf("sem-login: err = %v", err)
+	}
+}
+
+func TestSwitchTargetWithoutNamePicksBestOther(t *testing.T) {
+	r, _ := newTestRunner(t)
+	writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+	if got, _, err := r.SwitchTarget("principal", ""); err != nil || got != "conta2" {
+		t.Fatalf("got %q %v, want conta2", got, err)
+	}
+	writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(100))
+	if _, _, err := r.SwitchTarget("principal", ""); err == nil {
+		t.Fatal("want error when no other account has room")
 	}
 }

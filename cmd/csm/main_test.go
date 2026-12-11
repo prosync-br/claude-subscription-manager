@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"claude-subscription-manager/internal/paths"
+	"claude-subscription-manager/internal/profile"
 	"claude-subscription-manager/internal/registry"
 	"claude-subscription-manager/internal/usage"
 )
@@ -214,5 +217,44 @@ func TestWriteStatusMarksUnpaidAndSharedAccounts(t *testing.T) {
 	// Alignment: the struck row keeps the same column positions.
 	if strings.Index(lines[2], "sim") != strings.Index(lines[3], "sim")+len("\x1b[9;2m") {
 		t.Errorf("columns shifted:\n%s\n%s", lines[2], lines[3])
+	}
+}
+
+type fakeCreds map[string]bool
+
+func (f fakeCreds) LoggedIn(dir string, _ bool) bool { return f[dir] }
+func (f fakeCreds) Delete(string, bool) error        { return nil }
+
+func TestTrocar(t *testing.T) {
+	dir := t.TempDir()
+	p := paths.Paths{Home: dir}
+	a := &app{p: p, reg: registry.Default(), out: &bytes.Buffer{}, errw: &bytes.Buffer{}}
+	if err := a.reg.Add("adm"); err != nil {
+		t.Fatal(err)
+	}
+	a.mgr = profile.Manager{P: p, Creds: fakeCreds{p.ConfigDir("adm", false): true}}
+	file := filepath.Join(dir, "pedido.trocar")
+
+	t.Setenv("CSM_SWITCH", "")
+	t.Setenv("CSM_PROFILE", "")
+	if _, err := a.trocar([]string{"adm"}); err == nil || !strings.Contains(err.Error(), "não foi aberto pelo csm") {
+		t.Fatalf("outside csm: err = %v", err)
+	}
+
+	t.Setenv("CSM_SWITCH", file)
+	t.Setenv("CSM_PROFILE", "principal")
+	if code, err := a.trocar([]string{"adm"}); err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "adm" {
+		t.Fatalf("request file = %q %v", b, err)
+	}
+
+	_ = os.Remove(file)
+	if _, err := a.trocar([]string{"principal"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("same account must not write a request")
 	}
 }

@@ -41,6 +41,7 @@ func hookSettings(marker string) (string, error) {
 // the account to close Claude for ("" keeps it open) and, when every account
 // is on the limit, when to call wake to look again (zero: never).
 type limitHandler struct {
+	seen func(sessionID string)                     // any hook event: the session in use
 	hit  func(sessionID string) (string, time.Time) // a turn just ended on the limit
 	wake func() (string, time.Time)                 // the time hit or wake asked for came
 }
