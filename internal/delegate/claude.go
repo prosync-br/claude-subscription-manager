@@ -55,8 +55,10 @@ type caller struct {
 	Env       func(account string) []string
 }
 
-// call runs one headless turn. The prompt goes right after -p and the
-// variadic --allowedTools/--disallowedTools last, so they swallow nothing.
+// call runs one headless turn. The prompt goes through stdin: other users
+// can't read it in ps, and it has no per-argument size limit (128 KiB on
+// Linux) for big diffs. The variadic --allowedTools/--disallowedTools go last,
+// so they swallow nothing.
 // In -p mode nobody can answer a permission prompt, so whatever is not in
 // allowed (or the user's own allow rules) is refused. The limit hook csm run
 // uses tells a turn that ended on the limit.
@@ -70,7 +72,7 @@ func (c caller) call(account, prompt string, flags, allowed, disallowed []string
 	if err != nil {
 		return callResult{}, err
 	}
-	args := append([]string{"-p", prompt}, flags...)
+	args := append([]string{"-p"}, flags...)
 	args = append(args, "--output-format", "json", "--settings", settings)
 	if len(allowed) > 0 {
 		args = append(append(args, "--allowedTools"), allowed...)
@@ -80,6 +82,7 @@ func (c caller) call(account, prompt string, flags, allowed, disallowed []string
 	}
 	cmd := exec.Command(c.Bin, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env(account)
+	cmd.Stdin = strings.NewReader(prompt)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	start := time.Now()
