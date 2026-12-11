@@ -10,7 +10,7 @@ import (
 
 func testClaims(t *testing.T) Claims {
 	return Claims{File: filepath.Join(t.TempDir(), "claims.json"), Poll: 5 * time.Millisecond,
-		Alive: func(pid int) bool { return pid != 999 }}
+		Live: func(run string) bool { return run != "" && run != "morto" }}
 }
 
 func TestOverlaps(t *testing.T) {
@@ -43,14 +43,14 @@ func TestNormalizeAndWithin(t *testing.T) {
 
 func TestTakeWholeFolderWaitsForRelease(t *testing.T) {
 	c := testClaims(t)
-	release, err := c.Take(1, nil, nil)
+	release, err := c.Take("r1", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	waited := make(chan string, 1)
 	got := make(chan struct{})
 	go func() {
-		r2, err := c.Take(2, []string{"a"}, func(p string) { waited <- p })
+		r2, err := c.Take("r2", []string{"a"}, func(p string) { waited <- p })
 		if err == nil {
 			r2()
 		}
@@ -74,24 +74,26 @@ func TestTakeWholeFolderWaitsForRelease(t *testing.T) {
 
 func TestTakeDistinctPathsTogether(t *testing.T) {
 	c := testClaims(t)
-	if _, err := c.Take(1, []string{"a"}, nil); err != nil {
+	if _, err := c.Take("r1", []string{"a"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Take(2, []string{"b"}, nil); err != nil {
+	if _, err := c.Take("r2", []string{"b"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.Others(1); !reflect.DeepEqual(got, []string{"b"}) {
+	if got := c.Others("r1"); !reflect.DeepEqual(got, []string{"b"}) {
 		t.Fatalf("others %q", got)
 	}
 }
 
+// A claim is live while its run is (the run's lock, not a pid that may be
+// reused); claims from before runs had locks only name a pid and are dropped.
 func TestDeadClaimIsDropped(t *testing.T) {
 	c := testClaims(t)
-	if err := os.WriteFile(c.File, []byte(`[{"pid":999,"paths":["."]}]`), 0o600); err != nil {
+	if err := os.WriteFile(c.File, []byte(`[{"run":"morto","paths":["."]},{"pid":999,"paths":["."]}]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { _, err := c.Take(1, nil, nil); done <- err }()
+	go func() { _, err := c.Take("r1", nil, nil); done <- err }()
 	select {
 	case err := <-done:
 		if err != nil {

@@ -21,9 +21,11 @@ func TestCallParsesStructuredOutputAndOrdersArgs(t *testing.T) {
 	if res.Usage.Input != 100 || res.Usage.CacheWrite != 7 || res.CostUSD != 0.01 {
 		t.Fatalf("%+v", res)
 	}
+	// The prompt goes through stdin: not in ps for other users to read, and
+	// no per-argument size limit (128 KiB on Linux) for big diffs.
 	call := f.calls()[0]
-	if !strings.HasPrefix(call, f.acct("conta2")+"|-p faça --session-id abc --output-format json --settings ") ||
-		!strings.HasSuffix(call, "--allowedTools Read --disallowedTools Edit") {
+	if !strings.HasPrefix(call, f.acct("conta2")+"|-p --session-id abc --output-format json --settings ") ||
+		!strings.HasSuffix(call, "--allowedTools Read --disallowedTools Edit |faça") {
 		t.Fatalf("%q", call)
 	}
 }

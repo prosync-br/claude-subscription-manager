@@ -19,25 +19,28 @@ import (
 // Claims lists the folders live delegations are working on in one project,
 // so two of them never edit the same files. A short flock guards the file.
 type Claims struct {
-	File  string
-	Poll  time.Duration
-	Alive func(pid int) bool
+	File string
+	Poll time.Duration
+	Live func(run string) bool // whether the run that made a claim still runs
 }
 
+// claim is one run's folders. Claims written before runs had locks name only
+// a pid; their Run is empty and they count as dead.
 type claim struct {
-	PID   int      `json:"pid"`
+	Run   string   `json:"run"`
 	Paths []string `json:"paths"`
 }
 
-// ClaimsFor is the claims file of the project folder cwd.
-func ClaimsFor(dir, cwd string) Claims {
+// ClaimsFor is the claims file of the project folder cwd; live tells which
+// runs still run (runs.Store.Live).
+func ClaimsFor(dir, cwd string, live func(run string) bool) Claims {
 	sum := sha1.Sum([]byte(cwd))
-	return Claims{File: filepath.Join(dir, fmt.Sprintf("claims-%x.json", sum[:6])), Poll: 2 * time.Second, Alive: runs.Alive}
+	return Claims{File: filepath.Join(dir, fmt.Sprintf("claims-%x.json", sum[:6])), Poll: 2 * time.Second, Live: live}
 }
 
 // Take waits until no live claim overlaps paths (none = the whole folder),
-// then records pid's claim. onWait is called once if it has to wait.
-func (c Claims) Take(pid int, paths []string, onWait func(path string)) (func(), error) {
+// then records run's claim. onWait is called once if it has to wait.
+func (c Claims) Take(run string, paths []string, onWait func(path string)) (func(), error) {
 	want := normalize(paths)
 	warned := false
 	for {
@@ -55,7 +58,7 @@ func (c Claims) Take(pid int, paths []string, onWait func(path string)) (func(),
 			if conflict != "" {
 				return cs
 			}
-			return append(cs, claim{PID: pid, Paths: want})
+			return append(cs, claim{Run: run, Paths: want})
 		})
 		if err != nil {
 			return nil, err
@@ -63,7 +66,7 @@ func (c Claims) Take(pid int, paths []string, onWait func(path string)) (func(),
 		if conflict == "" {
 			return func() {
 				_ = c.edit(func(cs []claim) []claim {
-					return slices.DeleteFunc(cs, func(x claim) bool { return x.PID == pid })
+					return slices.DeleteFunc(cs, func(x claim) bool { return x.Run == run })
 				})
 			}, nil
 		}
@@ -75,12 +78,12 @@ func (c Claims) Take(pid int, paths []string, onWait func(path string)) (func(),
 	}
 }
 
-// Others lists the paths claimed by live delegations other than pid.
-func (c Claims) Others(pid int) []string {
+// Others lists the paths claimed by live delegations other than run.
+func (c Claims) Others(run string) []string {
 	var out []string
 	_ = c.edit(func(cs []claim) []claim {
 		for _, x := range cs {
-			if x.PID != pid {
+			if x.Run != run {
 				out = append(out, x.Paths...)
 			}
 		}
@@ -107,7 +110,7 @@ func (c Claims) edit(f func([]claim) []claim) error {
 	if b, err := os.ReadFile(c.File); err == nil {
 		_ = json.Unmarshal(b, &cs)
 	}
-	cs = slices.DeleteFunc(cs, func(x claim) bool { return !c.Alive(x.PID) })
+	cs = slices.DeleteFunc(cs, func(x claim) bool { return x.Run == "" || !c.Live(x.Run) })
 	b, err := json.Marshal(f(cs))
 	if err != nil {
 		return err

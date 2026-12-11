@@ -9,9 +9,15 @@ macOS e Linux.
 
 ## Instalar
 
+O repositório é privado: o instalador usa o `gh` logado numa conta com acesso
+e baixa a última release (tag `v*`), conferindo o checksum.
+
 ```sh
-curl -fsSL https://raw.githubusercontent.com/OWNER/claude-subscription-manager/main/install.sh | sh
+gh api repos/prosync-br/claude-subscription-manager/contents/install.sh \
+  -H "Accept: application/vnd.github.raw" | sh
 ```
+
+Sem release publicada, compile do código (veja Desenvolvimento).
 
 ## Uso
 
@@ -105,6 +111,13 @@ conta.
 - **`--dsp`:** vale só para o executor, e só se pedido. O validador sempre
   roda com as permissões normais e não pode editar arquivos; como ele roda
   testes, o `csm` confere pelo git que ele não mudou nada (se mudou, reprova).
+- **Sem escalar permissão:** se quem chama o `csm delegar` é um Claude que
+  pede sua aprovação para comandos, o `csm` recusa `--dsp` e regras que
+  liberam qualquer comando (`Bash`, `Bash(*)`, `Bash(:*)`). Assim, liberar o
+  `csm delegar` nessa sessão não vira um atalho para pular as aprovações. Do
+  terminal, ou de um Claude aberto com `--dangerously-skip-permissions`
+  (`csm run --dsp`), vale tudo. Para liberar sempre, ponha
+  `"allowUnsafeDelegation": true` no `~/.claude-profiles/csm.json`.
 - **Conta sem rodízio:** a delegação roda só nela; o contexto não sai.
 - **Sobrevive à troca de conta:** a delegação roda num processo separado. Se a
   conta da conversa bater o limite, o `csm` troca de conta e avisa a conversa
@@ -196,6 +209,20 @@ pasta:
 
 O `csm` nunca lê, mostra ou copia tokens. `remove` só apaga dentro de
 `~/.claude-profiles`, desfaz links sem seguir o destino e recusa o perfil principal.
+
+**Liberar o `csm delegar` é liberar execução de código.** O executor roda
+código pelo `ctx_execute` do context-mode, sem isolamento e sem passar pelas
+regras do Bash (as regras de git protegido também não valem ali). Regras como
+`--permitir "Bash(node *)"` ou `"Bash(python *)"` também rodam qualquer código.
+Se você libera o `csm delegar` num Claude que pede aprovação, a tarefa
+delegada roda sem pedir. A trava de cima só barra o `--dsp` e as regras que
+liberam qualquer comando.
+
+Os relatórios trazem texto do modelo: o `csm` tira deles códigos de controle do
+terminal antes de mostrar. O validador recebe o resumo do executor e o diff
+marcados como dados, não como instruções. O pedido vai para o `claude -p` pela
+entrada padrão, e não pela linha de comando (que outros usuários veem no
+`ps`).
 
 ## Desenvolvimento
 

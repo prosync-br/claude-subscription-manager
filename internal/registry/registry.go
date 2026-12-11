@@ -28,6 +28,9 @@ type Registry struct {
 	BrakePct float64 `json:"brakePct,omitempty"`
 	// RequireContextMode: csm delegar refuses to run without context-mode (nil → true).
 	RequireContextMode *bool `json:"requireContextMode,omitempty"`
+	// AllowUnsafeDelegation lets csm delegar take --dsp and rules that allow
+	// any command even when the Claude calling it asks for permission.
+	AllowUnsafeDelegation bool `json:"allowUnsafeDelegation,omitempty"`
 }
 
 func Default() Registry {
@@ -88,6 +91,12 @@ func Load(path string) (Registry, error) {
 	}
 	if r.Mode != "" {
 		if err := ValidMode(r.Mode); err != nil {
+			return Registry{}, fmt.Errorf("csm.json inválido: %w", err)
+		}
+	}
+	// Names become folders under ~/.claude-profiles.
+	for _, n := range r.All() {
+		if err := ValidName(n); err != nil {
 			return Registry{}, fmt.Errorf("csm.json inválido: %w", err)
 		}
 	}

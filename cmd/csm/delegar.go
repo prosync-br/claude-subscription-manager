@@ -226,7 +226,7 @@ func (a *app) delegar(args []string) (int, error) {
 func (a *app) deliver(store runs.Store, m runs.Meta) int {
 	text, code := store.Result(m)
 	fmt.Fprint(a.out, text)
-	if m.State == runs.Done || (m.State == runs.Running && !runs.Alive(m.PID)) {
+	if m.State == runs.Done || (m.State == runs.Running && !store.Live(m.ID)) {
 		_ = store.Update(m.ID, func(x *runs.Meta) { x.State = runs.Delivered })
 	}
 	return code
@@ -235,6 +235,14 @@ func (a *app) deliver(store runs.Store, m runs.Meta) int {
 // delegarStart checks what must fail fast, then hands the work to a detached
 // runner and waits for its report (the runner goes on if this process dies).
 func (a *app) delegarStart(store runs.Store, c delegarCmd) (int, error) {
+	// An allow rule for csm delegar in a Claude that asks for permission must
+	// not become a way around it.
+	if bad := escalation(c.opts, findCaller(os.Getppid()), a.reg.AllowUnsafeDelegation); len(bad) > 0 {
+		return 2, fmt.Errorf("recusado (%s): daria ao executor mais permissão do que esta sessão do Claude tem, "+
+			"pois ela pede sua aprovação para comandos. Use regras específicas (ex.: --permitir \"Bash(go test *)\"), "+
+			"abra o Claude com csm run --dsp ou ponha \"allowUnsafeDelegation\": true em %s",
+			strings.Join(bad, ", "), a.p.Registry())
+	}
 	task, err := readTask(c, a.in)
 	if err != nil {
 		return 2, err
@@ -281,6 +289,13 @@ func (a *app) delegarStart(store runs.Store, c delegarCmd) (int, error) {
 	now := time.Now()
 	store.Cleanup(now, 7*24*time.Hour)
 	id := session.NewID()[:8]
+	// The run counts as live while someone holds its lock: this process until
+	// the runner starts, then the runner (it gets the lock as LockFD).
+	lock, err := store.Hold(id)
+	if err != nil {
+		return 1, err
+	}
+	defer lock.Close()
 	m := runs.Meta{ID: id, Origin: origin, Session: os.Getenv("CSM_SESSION"), Cwd: cwd, Paths: c.opts.Paths, StartedAt: now, State: runs.Running}
 	if err := store.Create(m); err != nil {
 		return 1, err
@@ -299,10 +314,11 @@ func (a *app) delegarStart(store runs.Store, c delegarCmd) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	pid, exited, err := runs.Spawn(exe, []string{"delegar", "--executar", id}, os.Environ(), cwd, store.LogPath(id))
+	pid, exited, err := runs.Spawn(exe, []string{"delegar", "--executar", id}, os.Environ(), cwd, store.LogPath(id), lock)
 	if err != nil {
 		return 1, err
 	}
+	_ = lock.Close() // the runner holds it now
 	_ = store.Update(id, func(x *runs.Meta) { x.PID = pid })
 	fmt.Fprintf(a.errw, "csm: delegação %s iniciada (se esta janela fechar: csm delegar --aguardar %s).\n", id, id)
 	m, err = store.Wait(id, exited, time.Second)
@@ -314,6 +330,9 @@ func (a *app) delegarStart(store runs.Store, c delegarCmd) (int, error) {
 
 // delegarExec is the detached runner: claim the folders, run, write the report.
 func (a *app) delegarExec(store runs.Store, id string) int {
+	// The run's lock came in as LockFD: keep it to this process, so a claude
+	// (or anything it starts) that outlives the runner doesn't keep the run live.
+	syscall.CloseOnExec(runs.LockFD)
 	m, err := store.Load(id)
 	if err != nil {
 		fmt.Fprintln(a.errw, "csm:", err)
@@ -340,9 +359,8 @@ func (a *app) delegarExec(store runs.Store, id string) int {
 	if err != nil {
 		return finish(delegate.Failure(err))
 	}
-	claims := delegate.ClaimsFor(a.p.DelegarDir(), m.Cwd)
-	pid := os.Getpid()
-	release, err := claims.Take(pid, opts.Paths, func(p string) {
+	claims := delegate.ClaimsFor(a.p.DelegarDir(), m.Cwd, store.Live)
+	release, err := claims.Take(id, opts.Paths, func(p string) {
 		fmt.Fprintf(a.errw, "csm: esperando outra delegação liberar %s...\n", p)
 	})
 	if err != nil {
@@ -366,7 +384,7 @@ func (a *app) delegarExec(store runs.Store, id string) int {
 	rn.Cwd, rn.StaleAfter, rn.Out = m.Cwd, 15*time.Minute, a.errw
 	rn.RefreshStale()
 	rep := delegate.Run(delegate.Deps{R: rn, Bin: bin, Log: a.errw, Stats: a.p.StatsPath(), TaskID: id,
-		Others: func() []string { return claims.Others(pid) }}, m.Origin, string(task), opts)
+		Others: func() []string { return claims.Others(id) }}, m.Origin, string(task), opts)
 	return finish(rep)
 }
 

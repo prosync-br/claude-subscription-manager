@@ -179,6 +179,7 @@ func TestNewFieldsRoundTrip(t *testing.T) {
 	r.BrakePct = 70
 	off := false
 	r.RequireContextMode = &off
+	r.AllowUnsafeDelegation = true
 	if err := Save(path, r); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +187,7 @@ func TestNewFieldsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ModeOrDefault() != ModeBalance || got.Brake() != 70 || got.ContextModeRequired() {
+	if got.ModeOrDefault() != ModeBalance || got.Brake() != 70 || got.ContextModeRequired() || !got.AllowUnsafeDelegation {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -198,5 +199,26 @@ func TestLoadRejectsUnknownMode(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "turbo") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// A profile name becomes a folder under ~/.claude-profiles: a csm.json edited
+// by hand (or by something else) must not point csm at other folders.
+func TestLoadRejectsBadProfileNames(t *testing.T) {
+	for _, js := range []string{`{"profiles":["../fora"]}`, `{"primary":"../x"}`, `{"profiles":[""]}`, `{"primary":""}`} {
+		path := filepath.Join(t.TempDir(), "csm.json")
+		if err := os.WriteFile(path, []byte(js), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "csm.json inválido") {
+			t.Errorf("%s: err %v", js, err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "csm.json")
+	if err := os.WriteFile(path, []byte(`{"primary":"principal","profiles":["conta2","claudeADM","lucaoADM"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatal(err)
 	}
 }

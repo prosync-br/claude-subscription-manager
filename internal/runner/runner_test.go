@@ -42,7 +42,7 @@ if [ -n "$CSM_SWITCH" ] && [ "$CSM_TEST_SWITCH_ON" = "${CLAUDE_CONFIG_DIR:-prima
   fi
   printf '%s' "$CSM_TEST_SWITCH_TO" > "$CSM_SWITCH"
   trap 'kill $! 2>/dev/null; exit 143' TERM
-  sleep 5 & wait $!
+  sleep "${CSM_TEST_STAY:-5}" & wait $!
 fi
 if [ -n "$settings" ] && { [ "$CSM_TEST_LIMIT_ON" = all ] || [ "$CSM_TEST_LIMIT_ON" = "${CLAUDE_CONFIG_DIR:-primary}" ]; }; then
   marker=$(printf '%s' "$settings" | sed -n "s/.*'\(.*\)'.*/\1/p")
@@ -1157,6 +1157,11 @@ func TestLimitSwitchListsPendingDelegations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	lock, err := st.Hold("d2") // d2's runner is alive
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
 	if _, err := r.Auto([]string{"--resume", sid}); err != nil {
 		t.Fatal(err)
 	}
@@ -1177,6 +1182,11 @@ func TestNormalExitWarnsAboutRunningDelegations(t *testing.T) {
 	if err := st.Create(runs.Meta{ID: "d1", Cwd: r.Cwd, State: runs.Running, PID: os.Getpid(), StartedAt: now}); err != nil {
 		t.Fatal(err)
 	}
+	lock, err := st.Hold("d1") // d1's runner is alive
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
 	if _, err := r.Auto(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1296,6 +1306,34 @@ func TestManualSwitchFollowsHookSession(t *testing.T) {
 	got := readLog(t, log)
 	if len(got) != 2 || !strings.HasSuffix(strings.TrimSpace(got[1]), "--resume "+sid) {
 		t.Fatalf("got %q, want resume of the session the hook reported", got)
+	}
+}
+
+// A request for a profile csm doesn't know is dropped with a notice; Claude
+// stays open (the request file is the user's own, but nothing trusts it to
+// name a real profile).
+func TestManualSwitchIgnoresUnknownProfile(t *testing.T) {
+	for _, bad := range []string{"../fora", "nao-existe"} {
+		r, log := newTestRunner(t)
+		writeFile(t, r.P.PrimaryJSON(), usageJSON(10))
+		writeFile(t, r.P.ProfileJSON("conta2"), usageJSON(20))
+		t.Setenv("CSM_TEST_SWITCH_ON", "primary")
+		t.Setenv("CSM_TEST_SWITCH_TO", bad)
+		t.Setenv("CSM_TEST_STAY", "0.3")
+		var out strings.Builder
+		r.Out = &out
+		var notes []string
+		r.Notify = func(title, msg string) { notes = append(notes, msg) }
+		r.Prompt = noPrompt(t)
+		if _, err := r.Use("principal", nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := readLog(t, log); len(got) != 1 {
+			t.Fatalf("%s: closed Claude for it: %q", bad, got)
+		}
+		if strings.Contains(out.String(), "trocando") || len(notes) != 1 || !strings.Contains(notes[0], "não existe") {
+			t.Fatalf("%s: out %q notes %q", bad, out.String(), notes)
+		}
 	}
 }
 

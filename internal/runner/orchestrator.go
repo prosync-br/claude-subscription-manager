@@ -13,7 +13,7 @@ import (
 const orchestratorPrompt = `csm: há outras contas Claude disponíveis. Para tarefas autocontidas, rode "csm delegar" via Bash: um executor noutra conta faz a tarefa nesta pasta e outra conta valida; você recebe um relatório curto.
 - Brief: o que fazer, arquivo:linha exatos, critério de pronto e o teste a rodar. Nunca "leia tudo para entender".
 - Use --pastas a/,b/ com as pastas que a tarefa pode mexer; tarefas com pastas diferentes rodam em paralelo.
-- Executor e validador só rodam comandos liberados (leitura e git de leitura já vêm). Para testes/build, passe --permitir "Bash(go test *)" (repita para cada comando).
+- O executor roda código pelo ctx_execute; no Bash, executor e validador só rodam comandos liberados (leitura e git de leitura já vêm). Para testes/build, passe --permitir "Bash(go test *)" (repita para cada comando).
 - O que cabe em ~10 chamadas de ferramenta, faça você mesmo: delegar tem custo fixo.
 - Divida por fatia vertical (módulo inteiro), não por camada.
 - Se for demorar, rode em background (run_in_background). Leia o relatório; não refaça o trabalho.

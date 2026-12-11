@@ -314,6 +314,10 @@ func (r Runner) watchLimit(cmd *exec.Cmd, marker, switchFile string, lim *limitH
 		}
 		target, manual := "", false
 		if name := takeSwitch(switchFile); name != "" {
+			if !r.Reg.Has(name) { // checked before closing Claude for it
+				r.Notify("Claude: troca ignorada", fmt.Sprintf("O perfil %q não existe; a conversa segue nesta conta.", name))
+				continue
+			}
 			target, manual = name, true
 		} else if ev, ok := readMarker(marker); ok {
 			_ = os.Remove(marker)

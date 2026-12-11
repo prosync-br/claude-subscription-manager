@@ -98,7 +98,9 @@ func TestDelegarSurvivesParentDeath(t *testing.T) {
 		}
 	}
 	write(filepath.Join(bin, "claude"), fakeclaude.Script, 0o755)
-	write(filepath.Join(fake, "1.sh"), "sleep 1; echo oi > b.txt", 0o600) // slow worker
+	// A slow worker that leaves a process behind, like Claude's own daemon:
+	// it must not keep the run "live" once the runner is gone.
+	write(filepath.Join(fake, "1.sh"), "sleep 1; echo oi > b.txt; (sleep 5 >/dev/null 2>&1 &)", 0o600)
 	write(filepath.Join(fake, "1.json"), fakeclaude.Reply(`{"feito":true,"resumo":"ok","duvidas":[]}`), 0o600)
 	usage := `{"cachedUsageUtilization":{"fetchedAtMs":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `,"utilization":{"five_hour":{"utilization":1,"resets_at":"2099-01-01T00:00:00Z"},"seven_day":{"utilization":1,"resets_at":"2099-01-01T00:00:00Z"}}}}`
 	write(filepath.Join(home, ".claude.json"), usage, 0o600)
@@ -134,8 +136,21 @@ func TestDelegarSurvivesParentDeath(t *testing.T) {
 
 	st := runs.Store{Dir: paths.Paths{Home: home}.RunsDir()}
 	deadline := time.Now().Add(15 * time.Second)
+	sawLive := false
 	for {
-		if l := st.List(); len(l) == 1 && l[0].State == runs.Done {
+		l := st.List()
+		if len(l) == 1 && l[0].State == runs.Running && st.Live(l[0].ID) {
+			sawLive = true
+		}
+		if len(l) == 1 && l[0].State == runs.Done {
+			if !sawLive {
+				t.Fatal("the run never held its lock while running")
+			}
+			for end := time.Now().Add(2 * time.Second); st.Live(l[0].ID); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the lock outlived the runner (a child kept it)")
+				}
+			}
 			text, code := st.Result(l[0])
 			if code != 0 || !strings.Contains(text, "FEITO") {
 				t.Fatalf("%d %q", code, text)

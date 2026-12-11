@@ -1,23 +1,34 @@
 #!/bin/sh
-# Project-local Go: downloads the official toolchain into .tools/go on first use.
+# Project-local Go: keeps the toolchain go.mod names (toolchain line) in
+# .tools/go, downloading the official release when it is missing or another.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOOLS="$ROOT/.tools"
 GODIR="$TOOLS/go"
-if [ ! -x "$GODIR/bin/go" ]; then
+want=$(awk '$1 == "toolchain" { print $2; exit }' "$ROOT/go.mod")
+case "$want" in
+  "") ;;
+  go[0-9]*.[0-9]*) ;;
+  *) echo "scripts/go: toolchain inválido no go.mod: $want" >&2; exit 1 ;;
+esac
+have=$(head -n1 "$GODIR/VERSION" 2>/dev/null || true)
+if [ ! -x "$GODIR/bin/go" ] || { [ -n "$want" ] && [ "$want" != "$have" ]; }; then
   os=$(uname -s | tr '[:upper:]' '[:lower:]')
   arch=$(uname -m)
   case "$arch" in x86_64|amd64) arch=amd64 ;; arm64|aarch64) arch=arm64 ;; *) echo "arch não suportada: $arch" >&2; exit 1 ;; esac
-  ver=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -n1)
+  ver=${want:-$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -n1)}
   file="$ver.$os-$arch.tar.gz"
-  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  mkdir -p "$TOOLS"
+  tmp=$(mktemp -d "$TOOLS/download.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
   echo "scripts/go: baixando $file..." >&2
   curl -fsSL "https://dl.google.com/go/$file" -o "$tmp/$file"
   expected=$(curl -fsSL "https://dl.google.com/go/$file.sha256")
   if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$tmp/$file" | awk '{print $1}'); else actual=$(shasum -a 256 "$tmp/$file" | awk '{print $1}'); fi
   [ "$expected" = "$actual" ] || { echo "scripts/go: checksum inválido" >&2; exit 1; }
-  mkdir -p "$TOOLS"
-  tar -C "$TOOLS" -xzf "$tmp/$file"
+  tar -C "$tmp" -xzf "$tmp/$file"
+  rm -rf "$GODIR"
+  mv "$tmp/go" "$GODIR"
+  rm -rf "$tmp"; trap - EXIT # exec below would skip the trap
 fi
 export GOROOT="$GODIR" GOPATH="$TOOLS/gopath" GOCACHE="$TOOLS/cache" GOMODCACHE="$TOOLS/gopath/pkg/mod" GOTOOLCHAIN=local
 exec "$GODIR/bin/go" "$@"
